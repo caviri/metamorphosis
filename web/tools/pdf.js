@@ -1213,43 +1213,6 @@ register({
 });
 
 // ─────────────────────────────────────────────── text / markdown → PDF ──
-function mdInline(text, style = {}) {
-  const spans = []; const re = /(`+)([\s\S]+?)\1|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^\s*][\s\S]*?)\*|(?<![A-Za-z0-9])_([^\s_][\s\S]*?)_(?![A-Za-z0-9])|(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<((?:https?:\/\/|mailto:)[^>\s]+)>/g;
-  let last = 0, m; const push = (t, s) => { if (t) spans.push({ text: t.replace(/\ue000(.)/g, '$1'), ...s }); };
-  while ((m = re.exec(text))) {
-    push(text.slice(last, m.index), style); last = re.lastIndex;
-    if (m[1]) push(m[2], { ...style, code: true });
-    else if (m[3] !== undefined || m[4] !== undefined) spans.push(...mdInline(m[3] ?? m[4], { ...style, bold: true }));
-    else if (m[5] !== undefined) spans.push(...mdInline(m[5], { ...style, strike: true }));
-    else if (m[6] !== undefined || m[7] !== undefined) spans.push(...mdInline(m[6] ?? m[7], { ...style, italic: true }));
-    else if (m[10] !== undefined) { if (m[8]) push(`[image: ${m[9] || m[10]}]`, { ...style, italic: true }); else { spans.push(...mdInline(m[9], { ...style, link: true })); if (m[9] !== m[10] && !/^#/.test(m[10])) push(` (${m[10]})`, { ...style, small: true }); } } else if (m[11]) push(m[11], { ...style, link: true });
-  }
-  push(text.slice(last), style);
-  return spans;
-}
-function mdBlocks(src) {
-  const lines = src.replace(/\r\n?/g, '\n').replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, '\ue000$1').split('\n'); const blocks = []; let i = 0;
-  const LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/; const cells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim());
-  const TSEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
-  while (i < lines.length) {
-    const ln = lines[i]; let m;
-    if (!ln.trim()) { i++; continue; }
-    if ((m = /^\s*(```|~~~)/.exec(ln))) { const code = []; i++; while (i < lines.length && !lines[i].trimStart().startsWith(m[1])) code.push(lines[i++].replace(/\ue000/g, '\\')); i++; blocks.push({ type: 'code', lines: code }); continue; }
-    if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(ln))) { blocks.push({ type: 'h', level: m[1].length, text: m[2] }); i++; continue; }
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(ln)) { blocks.push({ type: 'hr' }); i++; continue; }
-    if (ln.includes('|') && i + 1 < lines.length && lines[i + 1].includes('-') && lines[i + 1].includes('|') && TSEP.test(lines[i + 1])) { const rows = [cells(ln)]; i += 2; while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++])); blocks.push({ type: 'table', rows }); continue; }
-    if ((m = LIST.exec(ln))) { let text = m[3]; const depth = Math.min(5, Math.floor(m[1].replace(/\t/g, '    ').length / 2)); const marker = /\d/.test(m[2]) ? m[2].replace(')', '.') : '•'; i++; while (i < lines.length && /^\s+\S/.test(lines[i]) && !LIST.test(lines[i])) text += ' ' + lines[i++].trim(); const task = /^\[([ xX])\]\s+(.*)$/.exec(text); blocks.push({ type: 'li', depth, marker: task ? (task[1] === ' ' ? '[ ]' : '[x]') : marker, text: task ? task[2] : text }); continue; }
-    if (/^\s*>/.test(ln)) { const q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, '')); blocks.push({ type: 'quote', text: q.join(' ') }); continue; }
-    if ((m = /^\s*!\[([^\]]*)\]\(([^)\s]+)[^)]*\)\s*$/.exec(ln))) { blocks.push({ type: 'img', alt: m[1], src: m[2] }); i++; continue; }
-    if (i + 1 < lines.length && /^\s*=+\s*$/.test(lines[i + 1])) { blocks.push({ type: 'h', level: 1, text: ln.trim() }); i += 2; continue; }
-    if (i + 1 < lines.length && /^\s*-{2,}\s*$/.test(lines[i + 1])) { blocks.push({ type: 'h', level: 2, text: ln.trim() }); i += 2; continue; }
-    const para = [ln.trim()]; i++;
-    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>)/.test(lines[i]) && !LIST.test(lines[i]) && !(lines[i].includes('|') && lines[i + 1] && TSEP.test(lines[i + 1]) && lines[i + 1].includes('|'))) para.push(lines[i++].trim());
-    blocks.push({ type: 'p', text: para.join(' ') });
-  }
-  return blocks;
-}
-
 const FAMILIES = { helvetica: ['Helvetica', 'HelveticaBold', 'HelveticaOblique', 'HelveticaBoldOblique'], times: ['TimesRoman', 'TimesRomanBold', 'TimesRomanItalic', 'TimesRomanBoldItalic'], courier: ['Courier', 'CourierBold', 'CourierOblique', 'CourierBoldOblique'] };
 /** tiny typesetter over pdf-lib: flowing rich-text lines with page breaks */
 async function typesetter(L, a) {
@@ -1324,59 +1287,49 @@ function sourceText(a, what) {
 
 register({
   name: 'pdf.fromMarkdown',
-  description: 'Typeset Markdown as a paginated PDF: headings, wrapped paragraphs with bold/italic/inline code/links, bullet, numbered and task lists (nested), fenced code blocks, block quotes, rules, tables with wrapped cells, and images referenced by VFS path. Uses the built-in PDF fonts, which only cover WinAnsi (Western European Latin): other characters are transliterated where possible, otherwise written as "?" and counted in the result (unencodable). No HTML, footnotes or maths. Returns the PDF and its page count.',
+  description: 'Typeset Markdown as a finished, paginated PDF with embedded Unicode fonts (Latin, Greek, Cyrillic, arrows, maths signs and box drawing; subsetted, so text stays selectable and searchable). Full GitHub-flavoured Markdown: headings, nested bullet / numbered / task lists, tables with column alignment whose header row repeats after a page break, nested block quotes, GitHub alerts (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]), fenced code with syntax highlighting, inline code, bold / italic / strikethrough, clickable links (internal #heading links jump inside the PDF), images from the VFS or data: URIs (a lone image becomes a centred figure, its "title" the caption), footnotes ([^1], collected as linked notes at the end), horizontal rules, inline HTML (br, sub, sup, kbd, mark, u, small, a, img) and LaTeX maths ($…$ inline, $$…$$ display, typeset by MathJax as vector outlines). Document features: YAML front matter (title, subtitle, author, date, subject, keywords, lang, and any option below) feeds a title block or cover page and the PDF metadata; toc=true (or a [TOC] line) inserts a table of contents with page numbers and links; headings become PDF bookmarks; numbered=true numbers the sections; header / footer templates; "\\pagebreak" or "<!-- pagebreak -->" on its own line starts a new page. Typography: five themes, widow and orphan control, headings kept with the text that follows. Characters outside the embedded fonts (emoji, CJK) are written as "?" and listed in the result (unencodableChars). Not supported: Mermaid diagrams (shown as code), block-level HTML layout (flattened to its text and images), per-page footnotes. Returns {output, pages, theme, headings, outlineItems, links, footnotes, images, blocks, warning?}.',
   schema: {
     properties: {
-      input: { type: 'string', description: 'VFS path of a Markdown file (or give text)' },
+      input: { type: 'string', description: 'VFS path of a Markdown file (or give text). Relative image paths are looked up in the VFS, also next to this file' },
       text: { type: 'string', description: 'Inline Markdown (alternative to input)' },
-      font: { type: 'string', enum: ['helvetica', 'times', 'courier'], default: 'helvetica', description: 'Body font family' },
-      fontSize: { type: 'number', default: 11, minimum: 5, maximum: 40, description: 'Body font size in points' },
-      ...TYPESET_PROPS,
       output: { type: 'string', description: 'VFS path to write (default: <input>.pdf or document.pdf)' },
+      theme: { type: 'string', enum: ['report', 'article', 'github', 'compact', 'terminal'], description: 'Look of the document. report (default) = clean sans-serif with blue accents; article = serif, justified, booktabs tables, centred title; github = like a rendered README; compact = small type and tight margins for dense reference sheets; terminal = monospaced throughout' },
+      font: { type: 'string', enum: ['sans', 'serif', 'mono', 'helvetica', 'times', 'courier'], description: 'Body font family, overriding the theme: sans = Source Sans 3, serif = Source Serif 4, mono = JetBrains Mono (helvetica / times / courier are accepted as aliases). Code is always JetBrains Mono' },
+      fontSize: { type: 'number', minimum: 5, maximum: 40, description: 'Body font size in points (default: from the theme, 9–11)' },
+      lineHeight: { type: 'number', minimum: 0.9, maximum: 3, description: 'Line height as a multiple of the font size (default: from the theme, about 1.45)' },
+      align: { type: 'string', enum: ['left', 'justify'], description: 'Paragraph alignment (default: justify for article, left otherwise). Justified lines are not hyphenated' },
+      pageSize: { type: 'string', default: 'a4', description: 'a4, a3, a5, letter, legal, tabloid or "WIDTHxHEIGHT" in points' },
+      orientation: { type: 'string', enum: ['portrait', 'landscape'], default: 'portrait', description: 'Page orientation' },
+      margin: { type: 'number', minimum: 0, maximum: 400, description: 'Page margin in points (default: from the theme, 40–76; 56 pt ≈ 2 cm)' },
+      toc: { type: 'boolean', description: 'Insert a table of contents with page numbers after the title (default false). A line "[TOC]" in the Markdown places it explicitly' },
+      tocDepth: { type: 'integer', minimum: 1, maximum: 6, description: 'How many heading levels the table of contents lists (default 3)' },
+      tocTitle: { type: 'string', description: 'Heading printed above the table of contents (default "Contents")' },
+      numbered: { type: 'boolean', description: 'Number the sections (1, 1.1, 1.1.1 …) in headings, contents and bookmarks (default false). A single leading H1 is treated as the document title and left unnumbered' },
+      cover: { type: 'boolean', description: 'Put title, subtitle, author and date on a cover page of their own (default false: a title block at the top of page 1). Needs a title (front matter or the title arg)' },
+      title: { type: 'string', description: 'Document title: printed in the title block / cover and stored in the metadata (default: front matter "title", else the first heading is used for the metadata only)' },
+      author: { type: 'string', description: 'Author for the title block and the metadata (default: front matter "author")' },
+      date: { type: 'string', description: 'Date for the title block (default: front matter "date")' },
+      header: { type: 'string', description: 'Running header as "left|centre|right" with placeholders {title} {author} {date} {section} {page} {pages}, e.g. "{title}||{section}" (default: none). Not printed on a cover page' },
+      footer: { type: 'string', description: 'Running footer, same syntax as header (default: "||{page} / {pages}" when the document has more than one page and pageNumbers is not false)' },
+      pageNumbers: { type: 'boolean', description: 'false removes the default page-number footer (default true)' },
+      h1Break: { type: 'boolean', default: false, description: 'Start every level-1 heading on a new page' },
+      highlight: { type: 'boolean', description: 'Syntax-highlight fenced code that names a language (default true)' },
+      math: { type: 'boolean', description: 'Typeset $…$ and $$…$$ as maths (default true; loads MathJax, 2 MB, only when a formula is present). false leaves dollar signs alone' },
+      remoteImages: { type: 'boolean', default: false, description: 'Download http(s) images referenced by the Markdown (the host must allow cross-origin requests); otherwise they are replaced by their alt text and listed in missingImages' },
+      smartQuotes: { type: 'boolean', default: false, description: 'Turn straight quotes into curly ones and "..." into an ellipsis outside code' },
+      breaks: { type: 'boolean', description: 'Treat a single newline inside a paragraph as a line break (default false, as in CommonMark)' },
     },
   },
-  examples: ['pdf.fromMarkdown input=notes.md', 'pdf.fromMarkdown text="# Title\\n\\nHello **world**" output=hello.pdf'],
-  async run(a) {
-    const src = sourceText(a, 'Markdown'); const L = await lib(); const T = await typesetter(L, a); const fs = a.fontSize; const { mg } = T;
-    const gray = L.rgb(0.35, 0.35, 0.35); const rule = L.rgb(0.75, 0.75, 0.75); const HS = [2.0, 1.6, 1.3, 1.15, 1.0, 0.92];
-    const blocks = mdBlocks(src); const counts = {}; const missing = [];
-    for (let bi = 0; bi < blocks.length; bi++) {
-      const b = blocks[bi]; counts[b.type] = (counts[b.type] || 0) + 1;
-      if (b.type === 'h') { const size = fs * HS[b.level - 1]; if (T.page && T.y < T.H - mg - 1) T.y -= size * 0.55; T.ensure(size * 1.3 + fs * a.lineHeight * 2); T.para(mdInline(b.text), { size, base: { bold: true }, lead: 1.25, after: 0.35 }); if (b.level <= 2) { T.page.drawLine({ start: { x: mg, y: T.y + size * 0.12 }, end: { x: T.W - mg, y: T.y + size * 0.12 }, thickness: b.level === 1 ? 1 : 0.5, color: rule }); T.y -= size * 0.25; } }
-      else if (b.type === 'p') T.para(mdInline(b.text), { after: 0.7, keep: 2 });
-      else if (b.type === 'li') { const ind = 14 + b.depth * 16; const mw = T.fonts.R.widthOfTextAtSize(T.clean(T.fonts.R, b.marker), fs); T.para(mdInline(b.text), { indent: ind + Math.max(0, mw - 9) + 2, bullet: { text: b.marker, x: ind - 11 }, after: blocks[bi + 1]?.type === 'li' ? 0.15 : 0.7 }); }
-      else if (b.type === 'quote') { const y0 = T.y; const p0 = T.page; T.para(mdInline(b.text), { indent: 14, base: { italic: true }, color: gray, after: 0.2 }); if (T.page === p0) T.page.drawLine({ start: { x: mg + 4, y: y0 - 2 }, end: { x: mg + 4, y: T.y + fs * 0.2 }, thickness: 2, color: rule }); T.y -= fs * 0.5; }
-      else if (b.type === 'hr') { T.ensure(fs * 1.5); T.y -= fs * 0.6; T.page.drawLine({ start: { x: mg, y: T.y }, end: { x: T.W - mg, y: T.y }, thickness: 0.7, color: rule }); T.y -= fs * 0.9; }
-      else if (b.type === 'code') {
-        const size = fs * 0.88, lh = size * 1.3, font = T.fonts.MR; const maxChars = Math.max(8, Math.floor((T.width - 12) / (size * 0.6))); const rows = [];
-        for (const raw of b.lines) { const s = T.clean(font, raw.replace(/\t/g, '    ')); if (!s) rows.push(''); for (let k = 0; k < s.length; k += maxChars) rows.push(s.slice(k, k + maxChars)); }
-        T.ensure(lh * Math.min(rows.length, 3) + 8); T.y -= 4;
-        for (const r of rows) { T.ensure(lh); T.y -= lh; T.page.drawRectangle({ x: mg, y: T.y - lh * 0.1, width: T.width, height: lh + 0.5, color: L.rgb(0.95, 0.95, 0.95) }); if (r) T.page.drawText(r, { x: mg + 6, y: T.y + lh * 0.2, size, font, color: T.black }); }
-        T.y -= fs * 0.9;
-      } else if (b.type === 'img') {
-        if (!vfs.exists(b.src)) { missing.push(b.src); T.para([{ text: `[image: ${b.alt || b.src}]`, italic: true }], { color: gray }); continue; }
-        try { const { image } = await embedImage(T.doc, b.src, { maxSide: 2400 }); let w = Math.min(T.width, image.width * 0.75), h = (w / image.width) * image.height; const maxH = T.H - 2 * mg; if (h > maxH) { h = maxH; w = (h / image.height) * image.width; } T.ensure(h + 4); T.y -= h; T.page.drawImage(image, { x: mg, y: T.y, width: w, height: h }); T.y -= fs * 0.8; } catch { missing.push(b.src); T.para([{ text: `[image: ${b.alt || b.src}]`, italic: true }], { color: gray }); }
-      } else if (b.type === 'table') {
-        const nc = Math.max(...b.rows.map((r) => r.length)); const size = fs * 0.92, padX = 4, lh = size * 1.3;
-        const cellSpans = b.rows.map((r, ri) => Array.from({ length: nc }, (_, c) => mdInline(r[c] || '', ri === 0 ? { bold: true } : {})));
-        const nat = Array(nc).fill(20); for (const r of cellSpans) r.forEach((sp, c) => { const w = T.wrap(sp, size, 1e6)[0].reduce((s, run) => s + run.w, 0); nat[c] = Math.max(nat[c], w + 2 * padX + 1); });
-        let widths = nat; const sum = nat.reduce((s, x) => s + x, 0);
-        if (sum > T.width) { const min = Math.min(48, T.width / nc); const flex = nat.map((x) => Math.max(0, x - min)); const fsum = flex.reduce((s, x) => s + x, 0) || 1; const room = T.width - min * nc; widths = nat.map((_, c) => min + (flex[c] / fsum) * Math.max(0, room)); }
-        const tw = widths.reduce((s, x) => s + x, 0);
-        cellSpans.forEach((r, ri) => {
-          const wrapped = r.map((sp, c) => T.wrap(sp, size, Math.max(10, widths[c] - 2 * padX))); const rh = Math.max(...wrapped.map((w) => w.length)) * lh + 5;
-          T.ensure(rh); const top = T.y; T.y -= rh;
-          if (ri === 0) T.page.drawRectangle({ x: mg, y: T.y, width: tw, height: rh, color: L.rgb(0.93, 0.93, 0.93) });
-          let x = mg; wrapped.forEach((ls, c) => { ls.forEach((runs, li) => T.drawLine(runs, x + padX, top - 3 - (li + 1) * lh + lh * 0.25)); x += widths[c]; });
-          x = mg; for (let c = 0; c <= nc; c++) { T.page.drawLine({ start: { x, y: top }, end: { x, y: T.y }, thickness: 0.4, color: rule }); x += widths[c] || 0; }
-          T.page.drawLine({ start: { x: mg, y: top }, end: { x: mg + tw, y: top }, thickness: 0.4, color: rule }); T.page.drawLine({ start: { x: mg, y: T.y }, end: { x: mg + tw, y: T.y }, thickness: 0.4, color: rule });
-        });
-        T.y -= fs * 0.9;
-      }
-    }
-    finishTypeset(L, T, a);
-    const output = await savePdf(T.doc, a.output || (a.input ? vfs.out(undefined, a.input, '', 'pdf') : vfs.unique('document', 'pdf')));
-    return { output, pages: T.doc.getPageCount(), blocks: counts, missingImages: missing.length ? missing.slice(0, 20) : undefined, font: a.font, ...T.report() };
+  examples: ['pdf.fromMarkdown input=report.md toc=true numbered=true', 'pdf.fromMarkdown input=README.md theme=github', 'pdf.fromMarkdown input=paper.md theme=article cover=true header="{title}||{section}"', 'pdf.fromMarkdown text="# Γειά σου\\n\\nHello **world**, $e^{i\\pi}+1=0$" output=hello.pdf'],
+  async run(a, ctx) {
+    const src = sourceText(a, 'Markdown'); if (!src.trim()) throw new Error('the Markdown is empty — nothing to typeset');
+    const page = pageSizeOf(a.pageSize, a.orientation); const L = await lib();
+    let mod; try { mod = await import('../js/pdf/mdpdf.js'); } catch (e) { throw new Error(`could not load the Markdown typesetter: ${e.message}`); }
+    const baseDir = a.input && a.input.includes('/') ? vfs.stat(a.input).path.replace(/\/[^/]*$/, '') : '';
+    const { doc, pages, report } = await mod.markdownToPdf(L, src, { ...a, page, baseDir }, ctx);
+    ctx.progress(0.9, 'saving');
+    const output = await savePdf(doc, a.output || (a.input ? vfs.out(undefined, a.input, '', 'pdf') : vfs.unique('document', 'pdf')));
+    return { output, pages, ...report };
   },
 });
 

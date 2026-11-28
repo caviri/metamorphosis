@@ -1222,6 +1222,49 @@ register({
   },
 });
 
+/**
+ * Encode a canvas animation (used by audio.visualize). `paint(f)` draws frame f (0 … frames−1) on `canvas`, whose size
+ * must be even. `audio` = VFS path of a soundtrack to mux in. → {output, backend, hardwareAccelerated, videoCodec, …}
+ */
+export async function encodeCanvas(canvas, { frames, fps, format = 'mp4', videoCodec = null, quality = 'high', backend = 'auto', hardware = 'auto', output, audio, paint }, ctx) {
+  const W = canvas.width, H = canvas.height;
+  if (W % 2 || H % 2) throw new Error(`frame size must be even (got ${W}×${H})`);
+  if (!CONTAINERS[format]?.mbf && backend === 'webcodecs') throw new Error(`the webcodecs backend cannot write .${format}`);
+  const res = await pick(backend, ctx, async () => {
+    const lib = await mb();
+    const vcodec = await chooseVideoCodec(lib, format, videoCodec, W, H);
+    const hwEnc = await hwEncodable(lib, vcodec, W, H);
+    const mode = hardware === 'hardware' ? 'prefer-hardware' : hardware === 'software' ? 'prefer-software' : hwEnc ? 'prefer-hardware' : 'no-preference';
+    const out = new lib.Output({ format: mbFormat(lib, format), target: new lib.BufferTarget() });
+    const vsrc = new lib.CanvasSource(canvas, { codec: vcodec, quality: mbQuality(lib, 0, quality), hardwareAcceleration: mode, keyFrameInterval: 2 });
+    out.addVideoTrack(vsrc, { frameRate: fps });
+    try {
+      await out.start();
+      for (let f = 0; f < frames; f++) { await paint(f); await vsrc.add(f / fps, 1 / fps); if (f % 10 === 0) ctx.progress(0.92 * (f + 1) / frames, `frame ${f + 1}/${frames}`); }
+      await out.finalize();
+    } catch (e) { await out.cancel().catch(() => {}); throw oom(e); }
+    return { bytes: new Uint8Array(out.target.buffer), info: { backend: 'webcodecs', hardwareAccelerated: hwVerdict(mode, hwEnc), videoCodec: uname(vcodec) } };
+  }, (reason) => ffJob(ctx, async (job) => {
+    const cont = CONTAINERS[format], vc = ffVideoCodec(videoCodec, cont);
+    let list = '', last = '';
+    for (let f = 0; f < frames; f++) { await paint(f); const name = job.tmp(`v${String(f).padStart(5, '0')}.jpg`); await job.write(name, (await canvasBytes(canvas, 'jpg', 0.93)).bytes); list += `file '${name}'\nduration ${1 / fps}\n`; last = name; if (f % 10 === 0) ctx.progress(0.4 * (f + 1) / frames, `frame ${f + 1}/${frames}`); }
+    list += `file '${last}'\n`;
+    const lf = job.tmp('vlist.txt'), o = job.tmp(`vout.${format}`); await job.write(lf, list);
+    const args = ['-f', 'concat', '-safe', '0', '-i', lf, '-vf', `fps=${fps},format=yuv420p`, '-c:v', ...FF_V[vc]];
+    if (FF_CRF[vc]) { args.push('-crf', String(FF_CRF[vc][QUALITIES.indexOf(quality)])); if (vc === 'vp8') args.push('-b:v', '4M'); }
+    args.push('-t', String(frames / fps), '-f', cont.ff, ...(format === 'mp4' || format === 'mov' ? ['-movflags', '+faststart'] : []), o);
+    await job.exec(args, { duration: frames / fps, span: [0.4, 0.95] });
+    return { bytes: await job.read(o), info: { backend: 'ffmpeg', hardwareAccelerated: false, videoCodec: vc, ...(reason ? { fallbackReason: reason } : {}) } };
+  }), { strict: hardware === 'hardware' });
+  let { stat, info } = await finish(output, res.bytes, CONTAINERS[format].mime);
+  let soundtrack;
+  if (audio) {
+    const m = await M.run('video.mux', { video: output, audio, output, shortest: true, backend }, ctx);
+    stat = m.output; soundtrack = { backend: m.backend, codec: m.audio?.codec }; info = { ...info, audio: m.audio, duration: m.duration };
+  }
+  return { output: stat, ...res.info, ...(soundtrack ? { soundtrack } : {}), ...brief(info) };
+}
+
 const MUX_COPY = { mp4: ['aac'], mov: ['aac', 'pcm'], webm: ['opus', 'vorbis'], mkv: ['aac', 'opus', 'mp3', 'flac', 'vorbis', 'pcm'] };   // audio codecs kept as-is per container
 register({
   name: 'video.mux',

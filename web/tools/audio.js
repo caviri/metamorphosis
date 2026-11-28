@@ -9,6 +9,11 @@ import {
 } from '../js/audio/dsp.js';
 import { sniff, wavHeader, decodeWav, decodeAiff, encodeWav, browserDecode } from '../js/audio/io.js';
 import { COLORMAPS, lut, theme, linTicks, fmtHz, freqTicks, SCALES, FONT, drawTimeAxis, frame } from '../js/audio/plot.js';
+import {
+  INSTRUMENTS, INSTRUMENT_NAMES, renderNote, DRUM_VOICES, DRUM_KITS, DRUM_PRESETS, drumHit, FORMANTS, singVowels, freeverb, echo, MOD_MODES, modulate,
+  DRIVE_MODES, shape, compress, svf, TEXTURES, texture, SFX_TYPES, sfxParams, sfxRender,
+} from '../js/audio/synth.js';
+import { VIZ_STYLES, VIZ_THEMES, createViz } from '../js/audio/viz.js';
 
 // Decoded PCM lives in memory as Float32 (4 bytes per sample per channel) and most edits hold a second copy.
 const MAX_SAMPLES = 120e6; // samples × channels  (≈ 41 min mono / 20 min stereo at 48 kHz, ≈ 480 MB)
@@ -118,7 +123,8 @@ async function writeOut(chs, sr, args, input, tag, srcDepth) {
     return { output: await vfs.write(path, bytes, { mime: 'audio/wav', meta: { ...meta, bitDepth: depth } }), ...extra };
   }
   const unavailable = (why) => new Error(`compressed output (${format}) is unavailable: ${why}. WAV output is available — pass format=wav (or a .wav output path).`);
-  if (!M.tools.has('video.transcodeAudio')) throw unavailable('the video.transcodeAudio tool is not loaded in this page');
+  if (!M.tools.has('video.transcodeAudio')) await M.summon('video'); // the encoder lives in the video family; fetch it when this room has not
+  if (!M.tools.has('video.transcodeAudio')) throw unavailable('the video.transcodeAudio tool could not be loaded in this page');
   const path = vfs.out(args.output, input, tag, format);
   const tmp = vfs.unique(`.audio-tmp-${Date.now()}-${++tmpSeq}`, 'wav');
   await vfs.write(tmp, bytes, { mime: 'audio/wav' });
@@ -1284,22 +1290,647 @@ register({
   },
 });
 
+// ═════════════════════════════════════════════ instruments · music ══
+const SYN = (def, level = -3) => ({
+  level: { type: 'number', default: level, minimum: -120, maximum: 0, description: 'Peak level of the result in dBFS (the mix is scaled so its largest sample lands here)' },
+  sampleRate: { type: 'integer', default: 48000, minimum: 8000, maximum: 192000, description: 'Sample rate in Hz' },
+  seed: { type: 'integer', default: 1, description: 'Random seed (same args + seed = same samples)' },
+  output: { type: 'string', description: `VFS path to write (default: ${def})` },
+  format: OUT.format, bitDepth: { ...OUT.bitDepth, description: 'WAV sample format: 16 (default) or 24-bit PCM, 32 = float' }, bitrate: OUT.bitrate,
+});
+const INST_LIST = INSTRUMENT_NAMES.map((k) => `${k} (${INSTRUMENTS[k].about})`).join(', ');
+const SCORE_HELP = 'Space-separated tokens: a note (A4, C#3, Bb2) or a frequency in Hz; several joined by + sound together; R is a rest; :beats sets the length (default 1; fractions like 1/3 work); @velocity sets loudness 0…1; | bar lines are ignored. Example: "E4:0.5 D4:0.5 C4:2 R C4+E4+G4:4@0.6"';
+const fracOf = (s) => { const m = /^(\d*\.?\d+)(?:\/(\d*\.?\d+))?$/.exec(s); return m ? Number(m[1]) / (m[2] ? Number(m[2]) : 1) : NaN; };
+/** score text → {events: [{at, beats, fr: [Hz], vel}], beats} (times in beats) */
+function parseScore(text, { a4 = 440, transpose = 0, nyq = 24000, what = 'notes' } = {}) {
+  const toks = String(text ?? '').split(/[\s,|]+/).filter(Boolean);
+  if (!toks.length) throw new Error(`${what} is empty — ${SCORE_HELP}`);
+  if (toks.length > 5000) throw new Error('at most 5000 note tokens per track');
+  const events = [], k = 2 ** (transpose / 12); let at = 0;
+  for (const tok of toks) {
+    const m = /^([^:@]+)(?::([^@]+))?(?:@(.+))?$/.exec(tok), beats = m?.[2] === undefined ? 1 : fracOf(m[2]), vel = m?.[3] === undefined ? 0.8 : Number(m[3]);
+    if (!m || !(beats > 0)) throw new Error(`bad length in "${tok}" — write NOTE:beats with beats > 0, e.g. C4:2, G3:0.5 or A4:1/3`);
+    if (!(vel > 0 && vel <= 1)) throw new Error(`bad velocity in "${tok}" — write NOTE@v with 0 < v ≤ 1, e.g. C4@0.5`);
+    if (!/^(r|-|_)$/i.test(m[1])) {
+      const fr = m[1].split('+').map((nm) => {
+        const hz = noteToHz(nm, a4) ?? (Number(nm) > 0 ? Number(nm) : null);
+        if (!hz) throw new Error(`cannot read note "${nm}" in "${tok}" — use names like A4, C#3, Bb2, a frequency in Hz, or R for a rest`);
+        if (hz * k >= nyq) throw new Error(`note "${nm}" is above half the sample rate`);
+        return hz * k;
+      });
+      events.push({ at, beats, fr, vel });
+    }
+    at += beats;
+  }
+  return { events, beats: at };
+}
+/** delay the off-beat of every pair of `unit`-beat steps; sw 0 = straight, 1 = triplet feel */
+const swung = (t, sw, unit) => { if (!sw) return t; const p = t / (2 * unit), k = Math.floor(p), f = p - k, s = 0.5 + sw / 6; return (k + (f < 0.5 ? f * 2 * s : s + (f - 0.5) * 2 * (1 - s))) * 2 * unit; };
+/** score → placements [{at (s), x, g}] and the length in seconds */
+function playScore(score, inst, sr, { bpm, swing = 0, gate = 0.92, rnd, over = {} }) {
+  const beat = 60 / bpm, cache = new Map(), parts = []; let end = score.beats * beat;
+  for (const e of score.events) {
+    const at = swung(e.at, swing, 0.5) * beat, hold = Math.max(0.012, (swung(e.at + e.beats, swing, 0.5) * beat - at) * gate - (e.strum || 0));
+    for (const hz of e.fr) {
+      const key = `${hz.toFixed(3)}|${hold.toFixed(4)}|${e.vel}`; let x = cache.get(key);
+      if (!x) { x = renderNote(inst, hz, hold, e.vel, sr, rnd, over); cache.set(key, x); }
+      parts.push({ at: at + (e.strum || 0), x, g: 1 / Math.sqrt(e.fr.length) }); end = Math.max(end, at + (e.strum || 0) + x.length / sr);
+    }
+  }
+  return { parts, seconds: end, song: score.beats * beat };
+}
+const DRUM_PAN = { kick: 0, snare: 0, clap: 0.1, rim: -0.25, hat: 0.3, openhat: 0.3, shaker: -0.4, lowtom: -0.45, tom: 0, hitom: 0.45, cowbell: 0.35, crash: -0.35, ride: 0.4 };
+const STEP_VEL = { x: 0.8, X: 1, o: 0.4, O: 0.4, '.': 0, '-': 0, _: 0 };
+function parsePattern(str, voice) {
+  const steps = [];
+  for (const ch of String(str).replace(/[\s|]/g, '')) { if (!(ch in STEP_VEL)) throw new Error(`bad step "${ch}" in the ${voice} pattern — use x (hit), X (accent), o (ghost note), . (rest); spaces and | are ignored`); steps.push(STEP_VEL[ch]); }
+  if (!steps.length) throw new Error(`the ${voice} pattern is empty`);
+  if (steps.length > 1024) throw new Error(`the ${voice} pattern has more than 1024 steps`);
+  return steps;
+}
+/** drum patterns → placements. patterns: {voice: 'x...x...'}; shorter patterns repeat under longer ones */
+function playDrums(patterns, kit, sr, { bpm, stepsPerBeat = 4, swing = 0, humanize = 0, rnd }) {
+  const voices = Object.entries(patterns).filter(([, p]) => p !== undefined && p !== null && p !== '').map(([v, p]) => { if (!DRUM_VOICES.includes(v)) throw new Error(`unknown drum voice "${v}" — one of ${DRUM_VOICES.join(' | ')}`); return [v, parsePattern(p, v)]; });
+  if (!voices.length) throw new Error(`no drum patterns given — pass at least one of ${DRUM_VOICES.join(', ')} as a step string such as "x...x...x...x..."`);
+  const len = Math.max(...voices.map(([, s]) => s.length)), beat = 60 / bpm, stepS = (i) => swung(i / stepsPerBeat, swing, 1 / stepsPerBeat) * beat, parts = [], hatTimes = []; let hits = 0;
+  const sample = new Map();
+  for (const [v, steps] of voices) {
+    for (let i = 0; i < len; i++) {
+      const vel = steps[i % steps.length]; if (!vel) continue;
+      if (!sample.has(v)) sample.set(v, drumHit(kit, v, sr, rnd));
+      const at = Math.max(0, stepS(i) + (humanize ? (rnd() - 0.5) * 0.024 * humanize : 0)), g = vel * (humanize ? 1 - rnd() * 0.3 * humanize : 1);
+      parts.push({ at, x: sample.get(v), g, pan: DRUM_PAN[v] || 0, voice: v }); hits++;
+      if (v === 'hat' || v === 'openhat') hatTimes.push(at);
+    }
+  }
+  hatTimes.sort((p, q) => p - q);
+  for (const p of parts) if (p.voice === 'openhat') { const nx = hatTimes.find((t) => t > p.at + 1e-6); if (nx !== undefined) p.cut = nx - p.at; } // a hat chokes the ringing open hat
+  const song = len / stepsPerBeat * beat;
+  return { parts, song, seconds: Math.max(song, ...parts.map((p) => p.at + (p.cut ?? p.x.length / sr))), steps: len, hits, voices: voices.map(([v]) => v) };
+}
+/** sum placements into `nch` channels of `seconds`; each part: {at, x, g, pan?, cut?} */
+function mixParts(parts, seconds, sr, nch, { gain = 1, pan = 0, into = null, offset = 0 } = {}) {
+  const n = Math.ceil(seconds * sr) + 1; if (!into) checkSize(n, nch, 'the requested music');
+  const chs = into || Array.from({ length: nch }, () => new Float32Array(n));
+  for (const p of parts) {
+    const o = Math.round((p.at + offset) * sr), pp = Math.max(-1, Math.min(1, (p.pan || 0) + pan)), g = p.g * gain;
+    const gl = nch === 2 ? g * Math.SQRT2 * Math.cos((pp + 1) * Math.PI / 4) : g, gr = g * Math.SQRT2 * Math.sin((pp + 1) * Math.PI / 4);
+    const fadeAt = p.cut !== undefined ? Math.round(p.cut * sr) : Infinity, len = Math.min(p.x.length, chs[0].length - o, fadeAt + 384);
+    for (let i = 0; i < len; i++) { const v = p.x[i] * (i > fadeAt ? 1 - (i - fadeAt) / 384 : 1); chs[0][o + i] += v * gl; if (nch === 2) chs[1][o + i] += v * gr; }
+  }
+  return chs;
+}
+function toLevel(chs, level) { const pk = peakOf(chs), g = pk > 0 ? lin(level) / pk : 0; for (const c of chs) for (let i = 0; i < c.length; i++) c[i] *= g; return chs; }
+/** blend a Freeverb tail into the mix (amount 0…1); keeps the channel count */
+function withReverb(chs, sr, amount) {
+  if (!(amount > 0)) return chs;
+  const wet = freeverb(chs, sr, { room: 0.5 + 0.4 * amount, damp: 0.45, tail: 0.8 + 2.4 * amount }), n = wet[0].length;
+  return chs.map((c, ci) => { const y = new Float32Array(n); y.set(c); const w = chs.length === 1 ? null : wet[ci]; for (let i = 0; i < n; i++) y[i] = y[i] * (1 - 0.35 * amount) + amount * (w ? w[i] : 0.5 * (wet[0][i] + wet[1][i])); return y; });
+}
+const trimTail = (chs, sr, floorDb = -80) => { const thr = lin(floorDb) * Math.max(1e-9, peakOf(chs)); let e = chs[0].length; while (e > 1 && chs.every((c) => Math.abs(c[e - 1]) < thr)) e--; e = Math.min(chs[0].length, e + Math.round(0.02 * sr)); return chs.map((c) => c.subarray(0, e)); };
+const spanOf = (events) => { let lo = Infinity, hi = 0; for (const e of events) for (const f of e.fr) { if (f < lo) lo = f; if (f > hi) hi = f; } return hi ? { lowest: noteOf(lo)?.note, highest: noteOf(hi)?.note } : undefined; };
+const VOICE_OVER = {
+  attack: { type: 'number', minimum: 0, maximum: 20, description: 'Override the attack time in seconds' },
+  decay: { type: 'number', minimum: 0, maximum: 30, description: 'Override the decay time in seconds' },
+  sustain: { type: 'number', minimum: 0, maximum: 1, description: 'Override the sustain level 0…1' },
+  release: { type: 'number', minimum: 0, maximum: 30, description: 'Override the release time in seconds (how long a note rings after it ends)' },
+  cutoff: { type: 'number', minimum: 20, maximum: 20000, description: 'Low-pass cutoff in Hz for the filtered instruments (default: follows the note)' },
+  resonance: { type: 'number', minimum: 0.3, maximum: 30, description: 'Filter resonance (Q); above ~5 it whistles' },
+  vibrato: { type: 'number', minimum: 0, maximum: 200, description: 'Vibrato depth in cents (0 = none; default: the instrument\'s own)' },
+};
+const overOf = (a) => ({ attack: a.attack, decay: a.decay, sustain: a.sustain, release: a.release, cutoff: a.cutoff, resonance: a.resonance, vibratoCents: a.vibrato });
+
+register({
+  name: 'audio.instrument',
+  description: `Play a melody or chords on a synthesised instrument and write it as audio. Instruments: ${INST_LIST}. notes: ${SCORE_HELP}. The envelope and filter of every instrument can be overridden (attack, decay, sustain, release, cutoff, resonance, vibrato); reverb adds a room. Deterministic. For several instruments at once or drums underneath use audio.sequence; for chord symbols use audio.chord.`,
+  schema: {
+    properties: {
+      notes: { type: 'string', description: SCORE_HELP },
+      instrument: { type: 'string', enum: INSTRUMENT_NAMES, default: 'piano', description: 'Which instrument plays' },
+      bpm: { type: 'number', default: 120, minimum: 10, maximum: 600, description: 'Tempo in beats per minute' },
+      swing: { type: 'number', default: 0, minimum: 0, maximum: 1, description: 'Delay every second eighth note: 0 = straight, 1 = full triplet swing' },
+      gate: { type: 'number', default: 0.92, minimum: 0.05, maximum: 1, description: 'Fraction of each note length the key is held (lower = more staccato)' },
+      transpose: { type: 'number', default: 0, minimum: -48, maximum: 48, description: 'Shift every note by this many semitones' },
+      tuning: { type: 'number', default: 440, minimum: 300, maximum: 600, description: 'Frequency of A4 in Hz' },
+      ...VOICE_OVER,
+      reverb: { type: 'number', default: 0, minimum: 0, maximum: 1, description: 'Amount of room reverb to blend in (0 = dry)' },
+      channels: { type: 'integer', default: 1, minimum: 1, maximum: 2, description: '1 = mono, 2 = stereo (only the reverb differs between the sides)' },
+      ...SYN('<instrument>.wav'),
+    },
+    required: ['notes'],
+  },
+  examples: ['audio.instrument notes="E4 D4 C4:2 R C4+E4+G4:4" instrument=piano', 'audio.instrument notes="A2:0.5 A2:0.5 C3:0.5 E3:0.5 A2:0.5 G2:0.5 E2" instrument=acid bpm=128 resonance=9', 'audio.instrument notes="C4+E4+G4+B4:8" instrument=pad reverb=0.6 channels=2'],
+  async run(args) {
+    const sr = args.sampleRate, score = parseScore(args.notes, { a4: args.tuning, transpose: args.transpose, nyq: sr / 2 });
+    const { parts, seconds } = playScore(score, args.instrument, sr, { bpm: args.bpm, swing: args.swing, gate: args.gate, rnd: prng(args.seed), over: overOf(args) });
+    let chs = mixParts(parts, seconds, sr, 1); if (args.channels === 2) chs = [chs[0], Float32Array.from(chs[0])];
+    chs = toLevel(trimTail(withReverb(chs, sr, args.reverb), sr), args.level);
+    return { ...(await writeOut(chs, sr, args, `${args.instrument}.wav`, null, 16)), instrument: args.instrument, notes: parts.length, tokens: score.events.length, beats: r(score.beats, 4), bpm: args.bpm, duration: r(chs[0].length / sr, 4), range: spanOf(score.events) };
+  },
+});
+
+register({
+  name: 'audio.drums',
+  description: `Drum machine: write a beat as step patterns, one string per drum, and get audio. Each character is one step (default 4 steps per beat = sixteenth notes): x = hit, X = accent, o = ghost note, . = rest; spaces and | are ignored. Voices: ${DRUM_VOICES.join(', ')}. kit: 808 (long boomy electronic), rock (short acoustic-like), chip (8-bit console). preset starts from a ready-made groove (${Object.keys(DRUM_PRESETS).join(', ')}); any voice you pass replaces that voice in the preset. Patterns of different length repeat under the longest (polymetre). A closed hat cuts a ringing open hat. Deterministic.`,
+  schema: {
+    properties: {
+      preset: { type: 'string', enum: Object.keys(DRUM_PRESETS), description: 'Ready-made one-bar groove to start from (default: rock when no pattern is given)' },
+      ...Object.fromEntries(DRUM_VOICES.map((v) => [v, { type: 'string', description: `Step pattern for the ${v}, e.g. "x...x...x...x..."` }])),
+      kit: { type: 'string', enum: DRUM_KITS, default: '808', description: 'Drum sound set' },
+      bpm: { type: 'number', default: 120, minimum: 20, maximum: 400, description: 'Tempo in beats per minute' },
+      steps: { type: 'integer', minimum: 1, maximum: 12, description: 'Steps per beat: 4 = sixteenths (default), 3 = triplets, 2 = eighths' },
+      loops: { type: 'integer', default: 2, minimum: 1, maximum: 256, description: 'How many times the pattern repeats' },
+      swing: { type: 'number', default: 0, minimum: 0, maximum: 1, description: 'Delay every second step: 0 = straight, 1 = full triplet shuffle' },
+      humanize: { type: 'number', default: 0, minimum: 0, maximum: 1, description: 'Random timing (up to ±12 ms) and loudness variation, seeded' },
+      channels: { type: 'integer', default: 1, minimum: 1, maximum: 2, description: '1 = mono, 2 = stereo with the drums spread across the kit' },
+      ...SYN('drums.wav'),
+    },
+  },
+  examples: ['audio.drums preset=house bpm=124 loops=4', 'audio.drums kick="x...x...x.x.x..." snare="....x.......x..." hat="x.x.x.x.x.x.x.xx" kit=rock bpm=96', 'audio.drums preset=hiphop swing=0.6 humanize=0.4 channels=2'],
+  async run(args) {
+    const given = Object.fromEntries(DRUM_VOICES.filter((v) => args[v]).map((v) => [v, args[v]]));
+    const base = args.preset || (Object.keys(given).length ? null : 'rock'), { steps: presetSteps, ...presetVoices } = base ? DRUM_PRESETS[base] : {};
+    const patterns = { ...presetVoices, ...given }, spb = args.steps ?? (presetSteps ? presetSteps / 4 : 4), sr = args.sampleRate, rnd = prng(args.seed);
+    let chs = null, d = null, total = 0;
+    for (let k = 0; k < args.loops; k++) { // each loop is rendered again so humanize differs per bar
+      d = playDrums(patterns, args.kit, sr, { bpm: args.bpm, stepsPerBeat: spb, swing: args.swing, humanize: args.humanize, rnd });
+      if (!chs) { total = d.song * args.loops + 2.5; checkSize(total * sr, args.channels, 'the drum track'); chs = Array.from({ length: args.channels }, () => new Float32Array(Math.ceil(total * sr) + 1)); }
+      mixParts(d.parts, total, sr, args.channels, { into: chs, offset: k * d.song });
+    }
+    chs = toLevel(trimTail(chs, sr), args.level);
+    return { ...(await writeOut(chs, sr, args, 'drums.wav', null, 16)), kit: args.kit, preset: base || undefined, voices: d.voices, patterns, stepsPerLoop: d.steps, stepsPerBeat: spb, loops: args.loops, hits: d.hits * args.loops, bpm: args.bpm, loopSeconds: r(d.song, 4), duration: r(chs[0].length / sr, 4) };
+  },
+});
+
+const CHORD_SHAPES = { '': [0, 4, 7], maj: [0, 4, 7], M: [0, 4, 7], m: [0, 3, 7], min: [0, 3, 7], '-': [0, 3, 7], 5: [0, 7], 6: [0, 4, 7, 9], m6: [0, 3, 7, 9], 7: [0, 4, 7, 10], maj7: [0, 4, 7, 11], M7: [0, 4, 7, 11], m7: [0, 3, 7, 10], min7: [0, 3, 7, 10], mMaj7: [0, 3, 7, 11], dim: [0, 3, 6], dim7: [0, 3, 6, 9], m7b5: [0, 3, 6, 10], aug: [0, 4, 8], '+': [0, 4, 8], sus2: [0, 2, 7], sus4: [0, 5, 7], sus: [0, 5, 7], '7sus4': [0, 5, 7, 10], 9: [0, 4, 7, 10, 14], maj9: [0, 4, 7, 11, 14], m9: [0, 3, 7, 10, 14], add9: [0, 4, 7, 14], madd9: [0, 3, 7, 14], 11: [0, 4, 7, 10, 14, 17], 13: [0, 4, 7, 10, 14, 21] };
+const PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+function parseChord(sym) {
+  const m = /^([A-G])([#b♯♭]?)([^/]*)(?:\/([A-Ga-g])([#b♯♭]?))?$/.exec(sym), acc = (s) => (s === '#' || s === '♯' ? 1 : s ? -1 : 0);
+  if (!m || !(m[3] in CHORD_SHAPES)) throw new Error(`cannot read chord "${sym}" — write ROOT (capital letter) + quality, e.g. C, Am, F#m7, Bbmaj7, G7, Dsus4, Edim, C/E. Qualities: ${Object.keys(CHORD_SHAPES).filter(Boolean).join(' ')}`);
+  return { root: (PC[m[1]] + acc(m[2]) + 12) % 12, shape: CHORD_SHAPES[m[3]], bass: m[4] ? (PC[m[4].toUpperCase()] + acc(m[5]) + 12) % 12 : null };
+}
+register({
+  name: 'audio.chord',
+  description: 'Turn a chord progression written as chord symbols into audio: "Am F C G", "Dm7 G7 Cmaj7:8", "C/E". Each chord lasts 4 beats unless :beats is given; R is a rest. style: block (held chords), strum (notes rolled low to high), arpeggio (up and down, rate notes per beat), pulse (the chord repeated rate times per beat). A bass note an octave below is added unless bass=false. Returns the notes of every chord, so it also answers "which notes are in F#m7b5". Deterministic.',
+  schema: {
+    properties: {
+      progression: { type: 'string', description: 'Chord symbols separated by spaces, optional :beats per chord. Example: "Am F C G:8"' },
+      style: { type: 'string', enum: ['block', 'strum', 'arpeggio', 'pulse'], default: 'block', description: 'How the chords are played' },
+      instrument: { type: 'string', enum: INSTRUMENT_NAMES, default: 'piano', description: 'Which instrument plays' },
+      octave: { type: 'integer', default: 3, minimum: 0, maximum: 7, description: 'Octave of the chord root (C3 = 130.8 Hz)' },
+      rate: { type: 'number', default: 2, minimum: 0.25, maximum: 16, description: 'arpeggio / pulse: notes per beat' },
+      bass: { type: 'boolean', default: true, description: 'Add the root (or the slash-bass note) one octave below' },
+      bpm: { type: 'number', default: 100, minimum: 10, maximum: 600, description: 'Tempo in beats per minute' },
+      loops: { type: 'integer', default: 1, minimum: 1, maximum: 64, description: 'Repeat the progression this many times' },
+      swing: { type: 'number', default: 0, minimum: 0, maximum: 1, description: 'Swing of the eighth notes, 0…1' },
+      reverb: { type: 'number', default: 0.2, minimum: 0, maximum: 1, description: 'Amount of room reverb (0 = dry)' },
+      channels: { type: 'integer', default: 2, minimum: 1, maximum: 2, description: '1 = mono, 2 = stereo' },
+      ...SYN('chords.wav'),
+    },
+    required: ['progression'],
+  },
+  examples: ['audio.chord progression="Am F C G" instrument=guitar style=strum', 'audio.chord progression="Dm7 G7 Cmaj7:8" style=arpeggio rate=4 instrument=harp', 'audio.chord progression="F#m7b5" bass=false'],
+  async run(args) {
+    const toks = args.progression.split(/[\s,|]+/).filter(Boolean); if (!toks.length) throw new Error('progression is empty — e.g. progression="Am F C G"');
+    const sr = args.sampleRate, midiHz = (m) => 440 * 2 ** ((m - 69) / 12), events = [], chords = []; let at = 0;
+    for (let lp = 0; lp < args.loops; lp++) for (const tok of toks) {
+      const [sym, bs] = tok.split(':'), beats = bs === undefined ? 4 : fracOf(bs); if (!(beats > 0)) throw new Error(`bad length in "${tok}" — write CHORD:beats, e.g. Am:2`);
+      if (/^(r|-|_)$/i.test(sym)) { at += beats; continue; }
+      const c = parseChord(sym), rootM = 12 * (args.octave + 1) + c.root, ms = c.shape.map((iv) => rootM + iv), bassM = 12 * args.octave + (c.bass ?? c.root);
+      if (!lp) chords.push({ symbol: sym, beats, notes: ms.map((m) => noteOf(midiHz(m)).note), bass: noteOf(midiHz(bassM)).note });
+      const fr = ms.map(midiHz);
+      if (args.bass) events.push({ at, beats, fr: [midiHz(bassM)], vel: 0.8 });
+      if (args.style === 'block') events.push({ at, beats, fr, vel: 0.75 });
+      else if (args.style === 'strum') fr.forEach((f, i) => events.push({ at, beats, fr: [f], vel: Math.min(1, 0.98 / Math.sqrt(fr.length)), strum: i * 0.022 }));
+      else { const stepB = 1 / args.rate, seq = args.style === 'arpeggio' ? [...fr, ...fr.slice(1, -1).reverse()] : null; for (let k = 0; k * stepB < beats - 1e-9; k++) events.push({ at: at + k * stepB, beats: Math.min(stepB * (seq ? 1.6 : 0.9), beats - k * stepB), fr: seq ? [seq[k % seq.length]] : fr, vel: k % args.rate === 0 ? 0.8 : 0.6 }); }
+      at += beats;
+    }
+    const { parts, seconds } = playScore({ events, beats: at }, args.instrument, sr, { bpm: args.bpm, swing: args.swing, gate: 0.97, rnd: prng(args.seed) });
+    let chs = mixParts(parts, seconds, sr, 1); if (args.channels === 2) chs = [chs[0], Float32Array.from(chs[0])];
+    chs = toLevel(trimTail(withReverb(chs, sr, args.reverb), sr), args.level);
+    return { ...(await writeOut(chs, sr, args, 'chords.wav', null, 16)), chords, style: args.style, instrument: args.instrument, beats: r(at, 4), bpm: args.bpm, duration: r(chs[0].length / sr, 4) };
+  },
+});
+
+register({
+  name: 'audio.sequence',
+  description: `Arrange a small piece of music from several tracks and render it to one stereo file. tracks is an array; a melodic track is {instrument, notes, volume (dB), pan (−1 left … 1 right), transpose (semitones), gate, loop} and a drum track is {drums: {kick: "x...x...", snare: "....x..."}} or {drums: "house"} (a preset name) with optional kit and volume. notes: ${SCORE_HELP}. Instruments: ${INSTRUMENT_NAMES.join(', ')}. Drum voices: ${DRUM_VOICES.join(', ')}; presets: ${Object.keys(DRUM_PRESETS).join(', ')}. The piece is as long as its longest track; drum tracks (and melodic tracks with loop=true) repeat to fill it. Deterministic.`,
+  schema: {
+    properties: {
+      tracks: { type: 'array', minItems: 1, maxItems: 32, description: 'The tracks, e.g. [{"instrument":"bass","notes":"A1:2 F1:2"},{"instrument":"piano","notes":"A3+C4+E4:2 F3+A3+C4:2","volume":-6},{"drums":"rock"}]',
+        items: { type: 'object', properties: {
+          instrument: { type: 'string', enum: INSTRUMENT_NAMES, description: 'Instrument of a melodic track' }, notes: { type: 'string', description: 'The score of a melodic track' },
+          drums: { description: 'Drum track: a preset name, or an object mapping drum voice → step pattern' }, kit: { type: 'string', enum: DRUM_KITS, description: 'Drum sound set (default 808)' }, steps: { type: 'integer', description: 'Drum steps per beat (default 4)' },
+          volume: { type: 'number', description: 'Track gain in dB (default 0)' }, pan: { type: 'number', description: 'Stereo position −1 … 1 (default 0)' }, transpose: { type: 'number', description: 'Semitones' },
+          gate: { type: 'number', description: 'Held fraction of each note (default 0.92)' }, loop: { type: 'boolean', description: 'Repeat the track until the piece ends (default: true for drums, false otherwise)' },
+          ...VOICE_OVER } } },
+      bpm: { type: 'number', default: 120, minimum: 10, maximum: 600, description: 'Tempo in beats per minute' },
+      swing: { type: 'number', default: 0, minimum: 0, maximum: 1, description: 'Swing: delays every second eighth note (melodic tracks) and every second drum step' },
+      loops: { type: 'integer', default: 1, minimum: 1, maximum: 64, description: 'Repeat the whole piece this many times' },
+      reverb: { type: 'number', default: 0.15, minimum: 0, maximum: 1, description: 'Amount of room reverb on the whole mix (0 = dry)' },
+      tuning: { type: 'number', default: 440, minimum: 300, maximum: 600, description: 'Frequency of A4 in Hz' },
+      channels: { type: 'integer', default: 2, minimum: 1, maximum: 2, description: '2 = stereo (default), 1 = mono' },
+      ...SYN('sequence.wav'),
+    },
+    required: ['tracks'],
+  },
+  examples: ['audio.sequence bpm=110 tracks=[{"instrument":"bass","notes":"A1:2 F1:2 C2:2 G1:2"},{"instrument":"piano","notes":"A3+C4+E4:2 F3+A3+C4:2 C4+E4+G4:2 G3+B3+D4:2","volume":-5},{"drums":"rock","volume":-3}]', 'audio.sequence loops=2 swing=0.5 tracks=[{"instrument":"lead","notes":"E5:0.5 G5:0.5 A5 G5:0.5 E5:0.5 D5","pan":0.3},{"drums":{"kick":"x..x..x.","hat":"xxxxxxxx"},"kit":"chip"}]'],
+  async run(args, ctx) {
+    const sr = args.sampleRate, nch = args.channels, beat = 60 / args.bpm; let tracks = args.tracks;
+    if (typeof tracks === 'string') { try { tracks = JSON.parse(tracks); } catch (e) { throw new Error(`tracks must be a JSON array of track objects (${e.message})`); } }
+    if (!Array.isArray(tracks) || !tracks.length) throw new Error('tracks must be a non-empty array of track objects');
+    const plan = tracks.map((t, i) => {
+      if (!t || typeof t !== 'object') throw new Error(`track ${i + 1} must be an object such as {"instrument":"piano","notes":"C4 E4 G4"} or {"drums":"rock"}`);
+      if (t.drums !== undefined) {
+        const preset = typeof t.drums === 'string' ? DRUM_PRESETS[t.drums] : null;
+        if (typeof t.drums === 'string' && !preset) throw new Error(`track ${i + 1}: unknown drum preset "${t.drums}" — one of ${Object.keys(DRUM_PRESETS).join(' | ')}, or give an object of voice → pattern`);
+        const { steps: ps, ...voices } = preset || t.drums, spb = t.steps ?? (ps ? ps / 4 : 4);
+        if (t.kit && !DRUM_KITS.includes(t.kit)) throw new Error(`track ${i + 1}: unknown kit "${t.kit}" — one of ${DRUM_KITS.join(' | ')}`);
+        return { kind: 'drums', t, voices, spb, beats: Math.max(1, ...Object.values(voices).map((p) => String(p).replace(/[\s|]/g, '').length)) / spb, loop: t.loop ?? true };
+      }
+      const inst = t.instrument || 'piano'; if (!INSTRUMENTS[inst]) throw new Error(`track ${i + 1}: unknown instrument "${inst}" — one of ${INSTRUMENT_NAMES.join(' | ')}`);
+      if (!t.notes) throw new Error(`track ${i + 1} has neither notes nor drums`);
+      const score = parseScore(t.notes, { a4: args.tuning, transpose: t.transpose || 0, nyq: sr / 2, what: `track ${i + 1} notes` });
+      return { kind: 'notes', t, inst, score, beats: score.beats, loop: t.loop ?? false };
+    });
+    const songBeats = Math.max(...plan.map((p) => p.beats)), song = songBeats * beat, total = song * args.loops + 6;
+    checkSize(total * sr, nch, 'the piece'); const chs = Array.from({ length: nch }, () => new Float32Array(Math.ceil(total * sr) + 1)), report = [];
+    plan.forEach((p, i) => {
+      const rnd = prng(args.seed + i * 7919), gain = lin(p.t.volume || 0), pan = p.t.pan || 0, reps = p.loop ? Math.ceil(songBeats / p.beats - 1e-9) : 1;
+      const res = p.kind === 'drums' ? playDrums(p.voices, p.t.kit || '808', sr, { bpm: args.bpm, stepsPerBeat: p.spb, swing: args.swing, rnd }) : playScore(p.score, p.inst, sr, { bpm: args.bpm, swing: args.swing, gate: p.t.gate ?? 0.92, rnd, over: overOf(p.t) });
+      for (let lp = 0; lp < args.loops; lp++) for (let k = 0; k < reps; k++) mixParts(res.parts.filter((q) => q.at + k * p.beats * beat < song - 1e-6).map((q) => (q.x.length / sr > 6 ? { ...q, x: q.x.subarray(0, Math.floor(5.9 * sr)) } : q)), total, sr, nch, { into: chs, offset: lp * song + k * p.beats * beat, gain: gain * (p.kind === 'drums' ? 0.9 : 0.6), pan });
+      report.push(p.kind === 'drums' ? { track: i + 1, drums: res.voices, kit: p.t.kit || '808', beats: r(p.beats, 4), repeats: reps } : { track: i + 1, instrument: p.inst, notes: res.parts.length, beats: r(p.beats, 4), repeats: reps, range: spanOf(p.score.events) });
+      ctx.progress(0.8 * (i + 1) / plan.length, `track ${i + 1}/${plan.length}`);
+    });
+    const out = toLevel(trimTail(withReverb(trimTail(chs, sr), sr, args.reverb), sr), args.level);
+    return { ...(await writeOut(out, sr, args, 'sequence.wav', null, 16)), tracks: report, bpm: args.bpm, beats: r(songBeats, 4), loops: args.loops, duration: r(out[0].length / sr, 4) };
+  },
+});
+
+// ═══════════════════════════════════════════ sound design · voices ══
+register({
+  name: 'audio.sfx',
+  description: 'Generate a retro game sound effect (in the manner of sfxr): coin (pickup), laser (shot), explosion, jump, powerup, hit (hurt), blip (menu select), alarm, or random. Each seed gives a different variation of the same kind, so try a few seeds and keep the one that fits. Returns the parameter set that was used. Deterministic per seed.',
+  schema: {
+    properties: {
+      type: { type: 'string', enum: SFX_TYPES, default: 'coin', description: 'Kind of effect' },
+      seed: { type: 'integer', default: 1, description: 'Variation number: every seed is a different take' },
+      pitch: { type: 'number', default: 0, minimum: -36, maximum: 36, description: 'Transpose the effect by this many semitones' },
+      crush: { type: 'integer', minimum: 2, maximum: 16, description: 'Quantise to this many bits for a rougher console sound (default: off)' },
+      level: { type: 'number', default: -3, minimum: -120, maximum: 0, description: 'Peak level in dBFS' },
+      sampleRate: { type: 'integer', default: 44100, minimum: 8000, maximum: 192000, description: 'Sample rate in Hz' },
+      output: { type: 'string', description: 'VFS path to write (default: <type>.wav)' }, format: OUT.format, bitDepth: OUT.bitDepth, bitrate: OUT.bitrate,
+    },
+  },
+  examples: ['audio.sfx type=coin', 'audio.sfx type=explosion seed=7', 'audio.sfx type=laser seed=3 pitch=-5 crush=6'],
+  async run(args) {
+    const rnd = prng(Math.imul(args.seed, 2654435761) ^ 0x5f3759df), p = sfxParams(args.type, rnd), sr = args.sampleRate;
+    p.freq *= 2 ** (args.pitch / 12); if (p.minFreq) p.minFreq *= 2 ** (args.pitch / 12);
+    let x = sfxRender(p, sr, rnd); if (args.crush) x = shape(x, { mode: 'bitcrush', drive: 1, bits: args.crush, hold: 1 });
+    const chs = toLevel([x], args.level);
+    return { ...(await writeOut(chs, sr, args, `${args.type}.wav`, null, 16)), type: args.type, seed: args.seed, duration: r(x.length / sr, 4), params: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, typeof v === 'number' ? r(v, 4) : v])) };
+  },
+});
+
+register({
+  name: 'audio.texture',
+  description: 'Generate an ambient sound bed of any length: rain, wind, ocean (waves breaking), fire (crackling), stream (running water), crickets (night), vinyl (record surface noise), drone (a slowly beating chord on root). intensity 0…1 makes it calmer or busier (drizzle → downpour, breeze → gale). Stereo by default, with independent left and right. Deterministic per seed. Use under a voice track, as a test signal with natural statistics, or as raw material for audio.granular.',
+  schema: {
+    properties: {
+      type: { type: 'string', enum: TEXTURES, default: 'rain', description: 'Kind of ambience' },
+      duration: { type: 'number', default: 10, minimum: 0.1, maximum: 1800, description: 'Length in seconds' },
+      intensity: { type: 'number', default: 0.5, minimum: 0, maximum: 1, description: 'How busy or strong: 0 = sparse and gentle, 1 = dense and heavy' },
+      root: { type: 'string', default: 'A1', description: 'drone: root note (A1, D2, …) or a frequency in Hz' },
+      fadeMs: { type: 'number', default: 400, minimum: 0, maximum: 30000, description: 'Fade in and out by this many milliseconds' },
+      channels: { type: 'integer', default: 2, minimum: 1, maximum: 2, description: '2 = stereo (default), 1 = mono' },
+      ...SYN('<type>.wav', -9),
+    },
+  },
+  examples: ['audio.texture type=rain duration=30 intensity=0.8', 'audio.texture type=drone root=D2 duration=60', 'audio.texture type=ocean duration=45 output=waves.wav'],
+  async run(args, ctx) {
+    const sr = args.sampleRate, n = Math.round(args.duration * sr); checkSize(n, args.channels, 'the requested texture');
+    const root = noteToHz(args.root) ?? Number(args.root); if (args.type === 'drone' && !(root >= 16 && root <= 2000)) throw new Error(`root "${args.root}" is not a note name or a frequency between 16 and 2000 Hz`);
+    const chs = []; for (let c = 0; c < args.channels; c++) { chs.push(texture(args.type, n, sr, args.seed + c * 104729, { intensity: args.intensity, root })); ctx.progress(0.9 * (c + 1) / args.channels); }
+    const nf = Math.min(n >> 1, Math.round(args.fadeMs / 1000 * sr)); for (const x of chs) for (let i = 0; i < nf; i++) { const g = 0.5 - 0.5 * Math.cos(Math.PI * i / nf); x[i] *= g; x[n - 1 - i] *= g; }
+    toLevel(chs, args.level);
+    return { ...(await writeOut(chs, sr, args, `${args.type}.wav`, null, 16)), type: args.type, duration: r(n / sr, 4), intensity: args.intensity, seed: args.seed, rmsDb: dB(rmsOf(chs)), ...(args.type === 'drone' ? { rootHz: r(root, 2) } : {}) };
+  },
+});
+
+const VOICES = Object.keys(FORMANTS), VOICE_PITCH = { bass: 'A2', tenor: 'E3', alto: 'A3', soprano: 'E4' };
+register({
+  name: 'audio.voice',
+  description: 'Sing vowels with a formant synthesiser: a buzzing source shaped by five resonances that move between the vowels a, e, i, o, u, for a bass, tenor, alto or soprano. text is a list of tokens VOWEL@NOTE:beats, e.g. "a@A3 e@C4 i@E4:2 R o@C4"; the note carries over when omitted. This is a singing vowel sound ("aaah–eeeh"), not speech: there are no consonants and it cannot say words. Deterministic.',
+  schema: {
+    properties: {
+      text: { type: 'string', description: 'Tokens VOWEL[@NOTE][:beats]; vowels a e i o u; R = rest. Example: "a@C3:2 o@G3:2 u@E3:4"' },
+      voice: { type: 'string', enum: VOICES, default: 'tenor', description: 'Voice type (sets the resonances and the default pitch)' },
+      bpm: { type: 'number', default: 80, minimum: 10, maximum: 400, description: 'Tempo in beats per minute' },
+      vibrato: { type: 'number', default: 18, minimum: 0, maximum: 100, description: 'Vibrato depth in cents' },
+      glideMs: { type: 'number', default: 60, minimum: 5, maximum: 2000, description: 'How quickly the pitch and the vowel slide to the next token, milliseconds' },
+      breath: { type: 'number', default: 0.03, minimum: 0, maximum: 1, description: 'Amount of breath noise mixed into the source' },
+      reverb: { type: 'number', default: 0.25, minimum: 0, maximum: 1, description: 'Amount of room reverb (0 = dry)' },
+      channels: { type: 'integer', default: 1, minimum: 1, maximum: 2, description: '1 = mono, 2 = stereo' },
+      ...SYN('voice.wav', -6),
+    },
+    required: ['text'],
+  },
+  examples: ['audio.voice text="a@A2:2 e@C3:2 i@E3:2 o@C3:2 u@A2:4" voice=bass', 'audio.voice text="a@E4 a@G4 o@A4:2 R u@E4:4" voice=soprano bpm=60 reverb=0.5'],
+  async run(args) {
+    const sr = args.sampleRate, beat = 60 / args.bpm, toks = args.text.split(/[\s,|]+/).filter(Boolean), segs = []; let at = 0, hz = noteToHz(VOICE_PITCH[args.voice]);
+    if (!toks.length) throw new Error('text is empty — e.g. text="a@A3 e@C4 i@E4:2"');
+    for (const tok of toks) {
+      const m = /^([^:@]+)(?:@([^:]+))?(?::(.+))?$/.exec(tok), beats = m?.[3] === undefined ? 1 : fracOf(m[3]);
+      if (!m || !(beats > 0)) throw new Error(`cannot read "${tok}" — write VOWEL@NOTE:beats, e.g. a@C3:2`);
+      if (/^(r|-|_)$/i.test(m[1])) { segs.push({ t: at * beat, len: beats * beat, hz: null }); at += beats; continue; }
+      const v = m[1].toLowerCase(); if (v.length !== 1 || !'aeiou'.includes(v)) throw new Error(`"${m[1]}" is not a vowel this tool can sing — use a, e, i, o, u (or R for a rest)`);
+      if (m[2]) { const f = noteToHz(m[2]) ?? Number(m[2]); if (!(f >= 40 && f <= 1400)) throw new Error(`cannot sing "${m[2]}" in "${tok}" — give a note between E1 and F6 or a frequency of 40–1400 Hz`); hz = f; }
+      segs.push({ t: at * beat, len: beats * beat, hz, vowel: v }); at += beats;
+    }
+    const total = at * beat + 0.15; checkSize(total * sr, 2, 'the requested voice');
+    const x = singVowels(segs, total, args.voice, sr, prng(args.seed), { vibratoCents: args.vibrato, glide: args.glideMs / 1000, breath: args.breath });
+    let chs = args.channels === 2 ? [x, Float32Array.from(x)] : [x];
+    chs = toLevel(trimTail(withReverb(chs, sr, args.reverb), sr), args.level);
+    return { ...(await writeOut(chs, sr, args, 'voice.wav', null, 16)), voice: args.voice, vowels: segs.filter((s) => s.hz).length, beats: r(at, 4), bpm: args.bpm, duration: r(chs[0].length / sr, 4) };
+  },
+});
+
+register({
+  name: 'audio.additive',
+  description: 'Build a tone from its harmonics: harmonics[k] is the amplitude of partial k+1 (so [1, 0, 0.33, 0, 0.2] is the start of a square wave). Optional phases (degrees), inharmonicity (stretches the partials as in a stiff string: f_k = k·f·√(1 + B·k²)), decay (seconds; higher partials die faster by decayTilt) for a struck or plucked character. Returns the exact frequency and level of every partial — a known-answer signal for testing audio.spectrum, filters and codecs. Deterministic.',
+  schema: {
+    properties: {
+      harmonics: { type: 'array', items: { type: 'number' }, minItems: 1, maxItems: 256, default: [1, 0.5, 0.333, 0.25, 0.2, 0.167], description: 'Relative amplitude of partials 1, 2, 3, … (0 = absent)' },
+      frequency: { type: ['string', 'number'], default: '220', description: 'Fundamental in Hz, or a note name such as A3' },
+      phases: { type: 'array', items: { type: 'number' }, description: 'Starting phase of each partial in degrees (default 0 = sine phase)' },
+      inharmonicity: { type: 'number', default: 0, minimum: 0, maximum: 0.01, description: 'B coefficient; 0 = exact harmonics, 0.0004 ≈ piano mid-range' },
+      duration: { type: 'number', default: 2, minimum: 0.01, maximum: 600, description: 'Length in seconds' },
+      decay: { type: 'number', minimum: 0.01, maximum: 120, description: 'Time in seconds for the fundamental to fall by 60 dB (default: no decay, steady tone)' },
+      decayTilt: { type: 'number', default: 1, minimum: 0, maximum: 4, description: 'How much faster higher partials decay: partial k decays k^tilt times faster' },
+      fadeMs: { type: 'number', default: 10, minimum: 0, maximum: 60000, description: 'Fade the start and end by this many milliseconds' },
+      level: { type: 'number', default: -6, minimum: -120, maximum: 0, description: 'Peak level in dBFS' },
+      sampleRate: { type: 'integer', default: 48000, minimum: 8000, maximum: 192000, description: 'Sample rate in Hz' },
+      output: { type: 'string', description: 'VFS path to write (default: additive.wav)' }, format: OUT.format, bitDepth: OUT.bitDepth, bitrate: OUT.bitrate,
+    },
+  },
+  examples: ['audio.additive harmonics=[1,0,0.333,0,0.2,0,0.143] frequency=220', 'audio.additive frequency=C3 harmonics=[1,0.6,0.4,0.3,0.2,0.15,0.1] decay=3 inharmonicity=0.0004'],
+  async run(args) {
+    const sr = args.sampleRate, fa = args.frequency, f0 = typeof fa === 'number' ? fa : noteToHz(fa) ?? Number(fa);
+    if (!(f0 > 0 && f0 < sr / 2)) throw new Error(`frequency "${fa}" must be a note name or a number of Hz below ${sr / 2}`);
+    const n = Math.round(args.duration * sr); checkSize(n, 1, 'the requested tone'); const x = new Float32Array(n), ps = [];
+    args.harmonics.forEach((amp, k) => {
+      const h = k + 1, f = h * f0 * Math.sqrt(1 + args.inharmonicity * h * h); if (!amp) return;
+      if (f >= sr / 2) { ps.push({ partial: h, hz: r(f, 3), skipped: 'above half the sample rate' }); return; }
+      const w = 2 * Math.PI * f / sr, ph = (args.phases?.[k] || 0) * Math.PI / 180, kd = args.decay ? Math.exp(-6.908 * h ** args.decayTilt / (args.decay * sr)) : 1; let g = amp;
+      for (let i = 0; i < n; i++) { x[i] += g * Math.sin(w * i + ph); g *= kd; }
+      ps.push({ partial: h, hz: r(f, 3), amp });
+    });
+    if (!ps.some((p) => p.amp)) throw new Error('no audible partial: every harmonic is 0 or above half the sample rate');
+    const nf = Math.min(n >> 1, Math.round(args.fadeMs / 1000 * sr)); for (let i = 0; i < nf; i++) { const g = 0.5 - 0.5 * Math.cos(Math.PI * i / nf); x[i] *= g; x[n - 1 - i] *= g; }
+    const pk = peakOf([x]), g = lin(args.level) / pk; for (let i = 0; i < n; i++) x[i] *= g;
+    return { ...(await writeOut([x], sr, args, 'additive.wav', null, 16)), frequency: r(f0, 3), duration: r(n / sr, 4), level: args.level, partials: ps.map((p) => (p.amp ? { partial: p.partial, hz: p.hz, db: dB(Math.abs(p.amp) * g) } : p)) };
+  },
+});
+
+register({
+  name: 'audio.granular',
+  description: 'Granular resynthesis: chop a recording into short overlapping grains and scatter them into a new texture. stretch slows the scan through the source without changing pitch (4 = four times longer; 0 freezes at position), pitch transposes the grains, and the spread / jitter arguments turn a clean time-stretch into a cloud. Good for extreme slow-motion, frozen pads from any sound, and shimmer. Stereo result. Deterministic per seed. For a clean modest speed change use audio.speed instead.',
+  schema: {
+    properties: {
+      input: { type: 'string', description: 'VFS path of the source audio' },
+      stretch: { type: 'number', default: 4, minimum: 0, maximum: 200, description: 'How much longer the result is than the source range (0 = stay at position: a frozen moment)' },
+      duration: { type: 'number', minimum: 0.1, maximum: 1800, description: 'Length of the result in seconds (default: source length × stretch, or 10 s when stretch=0)' },
+      position: { type: 'number', default: 0, minimum: 0, description: 'Where in the source the scan starts, seconds' },
+      grainMs: { type: 'number', default: 90, minimum: 5, maximum: 1000, description: 'Grain length in milliseconds (short = grainy, long = smooth)' },
+      density: { type: 'number', default: 4, minimum: 0.5, maximum: 32, description: 'Average number of grains sounding at once' },
+      pitch: { type: 'number', default: 0, minimum: -36, maximum: 36, description: 'Transpose the grains by this many semitones' },
+      pitchSpread: { type: 'number', default: 0, minimum: 0, maximum: 24, description: 'Random detune per grain, ± semitones' },
+      jitterMs: { type: 'number', default: 20, minimum: 0, maximum: 5000, description: 'Random offset of each grain\'s source position, ± milliseconds' },
+      reverse: { type: 'number', default: 0, minimum: 0, maximum: 1, description: 'Probability that a grain plays backwards' },
+      spread: { type: 'number', default: 0.7, minimum: 0, maximum: 1, description: 'Stereo width of the cloud (0 = centre)' },
+      seed: { type: 'integer', default: 1, description: 'Random seed' },
+      ...OUT,
+    },
+    required: ['input'],
+  },
+  examples: ['audio.granular input=voice.wav stretch=8', 'audio.granular input=chord.wav stretch=0 position=0.4 duration=20 pitchSpread=0.1 grainMs=180', 'audio.granular input=bell.wav pitch=12 pitchSpread=7 reverse=0.5 density=8'],
+  async run(args, ctx) {
+    const a = await load(args.input), sr = a.sr, src = monoOf(a.ch), srcDur = a.n / sr;
+    if (args.position >= srcDur) throw new Error(`position=${args.position}s is outside the audio (0 … ${r(srcDur, 3)} s)`);
+    const dur = args.duration ?? (args.stretch > 0 ? Math.min(1800, (srcDur - args.position) * args.stretch) : 10), n = Math.round(dur * sr); checkSize(n, 2, 'the result');
+    const L = new Float32Array(n), R = new Float32Array(n), rnd = prng(args.seed), gl = Math.max(16, Math.round(args.grainMs / 1000 * sr)), hop = gl / args.density, count = Math.ceil(n / hop);
+    const win = new Float32Array(gl); for (let i = 0; i < gl; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / gl);
+    for (let k = 0; k < count; k++) {
+      const at = Math.round(k * hop + (rnd() - 0.5) * hop * 0.5), t = at / sr, pos = args.position + (args.stretch > 0 ? t / args.stretch : 0) + (rnd() - 0.5) * 2 * args.jitterMs / 1000;
+      const rate = 2 ** ((args.pitch + (rnd() - 0.5) * 2 * args.pitchSpread) / 12) * (rnd() < args.reverse ? -1 : 1), pan = (rnd() - 0.5) * args.spread, gL = Math.cos((pan + 0.5) * Math.PI / 2), gR = Math.sin((pan + 0.5) * Math.PI / 2);
+      let p = pos * sr + (rate < 0 ? gl * -rate : 0);
+      for (let i = 0; i < gl; i++, p += rate) { const j = at + i; if (j < 0 || j >= n) continue; const i0 = Math.floor(p); if (i0 < 0 || i0 + 1 >= src.length) continue; const fr = p - i0, v = (src[i0] + (src[i0 + 1] - src[i0]) * fr) * win[i]; L[j] += v * gL; R[j] += v * gR; }
+      if (k % 2000 === 0) ctx.progress(0.9 * k / count);
+    }
+    const chs = toLevel([L, R], dB(peakOf(a.ch)) ?? -6);
+    return { ...(await writeOut(chs, sr, args, args.input, 'grains', a.bitDepth)), grains: count, grainMs: args.grainMs, stretch: args.stretch, sourceSeconds: r(srcDur, 4), duration: r(n / sr, 4), peakDb: dB(peakOf(chs)) };
+  },
+});
+
+// ═══════════════════════════════════════════════════════ effects ══
+const FX_IN = { input: { type: 'string', description: 'VFS path of the source audio' } };
+const mixWet = (dry, wet, mix, n) => wet.map((w, c) => { const y = new Float32Array(n), d = dry[c] || dry[0]; for (let i = 0; i < n; i++) y[i] = (i < d.length ? d[i] * (1 - mix) : 0) + w[i] * mix; return y; });
+register({
+  name: 'audio.reverb',
+  description: 'Add room reverberation (Freeverb: eight damped comb filters and four all-pass filters per side). room sets the size / decay time, damping how quickly the highs die (0 = bright hall, 1 = soft carpeted room), mix the wet share, predelayMs the gap before the first reflection. The result is stereo and longer than the input by the reverb tail. Peaks can rise: check clippedSamples, or lower the level first.',
+  schema: {
+    properties: {
+      ...FX_IN,
+      room: { type: 'number', default: 0.6, minimum: 0, maximum: 1, description: 'Room size: 0 = closet, 1 = cathedral (decay time grows steeply near 1)' },
+      damping: { type: 'number', default: 0.5, minimum: 0, maximum: 1, description: 'High-frequency absorption' },
+      mix: { type: 'number', default: 0.3, minimum: 0, maximum: 1, description: 'Wet share: 0 = dry only, 1 = reverb only' },
+      predelayMs: { type: 'number', default: 15, minimum: 0, maximum: 500, description: 'Delay before the reverb starts, milliseconds' },
+      width: { type: 'number', default: 1, minimum: 0, maximum: 1, description: 'Stereo width of the reverb (0 = mono)' },
+      tail: { type: 'number', minimum: 0, maximum: 60, description: 'Seconds added after the input for the reverb to ring out (default: chosen from room; trailing silence is trimmed)' },
+      ...OUT,
+    },
+    required: ['input'],
+  },
+  examples: ['audio.reverb input=voice.wav', 'audio.reverb input=snare.wav room=0.9 damping=0.2 mix=0.5'],
+  async run(args) {
+    const a = await load(args.input), sr = a.sr, pd = Math.round(args.predelayMs / 1000 * sr), tail = args.tail ?? 0.6 + 7 * args.room ** 3; checkSize(a.n + (tail + 1) * sr, 2, 'the result');
+    const wet0 = freeverb(a.ch.slice(0, 2), sr, { room: args.room, damp: args.damping, width: args.width, tail }), n = wet0[0].length + pd;
+    const wet = wet0.map((w) => { const y = new Float32Array(n); y.set(w, pd); return y; });
+    let out = mixWet(a.ch.length >= 2 ? a.ch : [a.ch[0], a.ch[0]], wet, args.mix, n); if (args.tail === undefined) out = trimTail(out, sr, -72);
+    return { ...(await writeOut(out, sr, args, args.input, 'reverb', a.bitDepth)), room: args.room, damping: args.damping, mix: args.mix, duration: r(out[0].length / sr, 4), addedSeconds: r((out[0].length - a.n) / sr, 3), peakAfterDb: dB(peakOf(out)) };
+  },
+});
+register({
+  name: 'audio.delay',
+  description: 'Echo: repeat the sound after timeMs, each repeat quieter by feedback (0.5 = half as loud each time). Give bpm and beats instead of timeMs to lock the echoes to a tempo (beats=0.75 at 120 bpm = dotted eighth). pingpong bounces the repeats between left and right (stereo result). damping rolls the highs off each repeat like a tape echo. The result is longer than the input by the echo tail.',
+  schema: {
+    properties: {
+      ...FX_IN,
+      timeMs: { type: 'number', default: 300, minimum: 1, maximum: 5000, description: 'Delay time in milliseconds (ignored when bpm is given)' },
+      bpm: { type: 'number', minimum: 20, maximum: 400, description: 'Tempo to synchronise to; the delay becomes beats × 60 ÷ bpm seconds' },
+      beats: { type: 'number', default: 0.5, minimum: 0.03125, maximum: 8, description: 'With bpm: delay length in beats (0.5 = eighth note, 0.75 = dotted eighth)' },
+      feedback: { type: 'number', default: 0.4, minimum: 0, maximum: 0.95, description: 'Share of each echo fed back into the delay' },
+      mix: { type: 'number', default: 0.35, minimum: 0, maximum: 1, description: 'Wet share: 0 = dry only, 1 = echoes only' },
+      pingpong: { type: 'boolean', default: false, description: 'Alternate the echoes left and right' },
+      damping: { type: 'number', default: 6000, minimum: 200, maximum: 20000, description: 'Low-pass in the feedback path, Hz (lower = darker repeats)' },
+      ...OUT,
+    },
+    required: ['input'],
+  },
+  examples: ['audio.delay input=guitar.wav timeMs=380 feedback=0.5', 'audio.delay input=lead.wav bpm=120 beats=0.75 pingpong=true mix=0.4'],
+  async run(args) {
+    const a = await load(args.input), sr = a.sr, time = args.bpm ? args.beats * 60 / args.bpm : args.timeMs / 1000;
+    if (time > 5) throw new Error(`the delay time works out to ${r(time, 3)} s — the maximum is 5 s`);
+    const repeats = args.feedback > 0 ? Math.ceil(Math.log(0.001) / Math.log(args.feedback)) : 1, tail = Math.min(60, time * (repeats + 1)); checkSize(a.n + tail * sr, 2, 'the result');
+    const wet = echo(a.ch.slice(0, 2), sr, { time, feedback: args.feedback, pingpong: args.pingpong, damp: args.damping, tail }), n = wet[0].length;
+    const out = trimTail(mixWet(args.pingpong && a.ch.length === 1 ? [a.ch[0], a.ch[0]] : a.ch.slice(0, 2), wet, args.mix, n), sr, -72);
+    return { ...(await writeOut(out, sr, args, args.input, 'delay', a.bitDepth)), delaySeconds: r(time, 4), feedback: args.feedback, mix: args.mix, pingpong: args.pingpong, duration: r(out[0].length / sr, 4), peakAfterDb: dB(peakOf(out)) };
+  },
+});
+register({
+  name: 'audio.modulate',
+  description: 'Modulation effects driven by a slow oscillator. mode: chorus (three detuned copies: thicker, wider), flanger (very short swept delay with feedback: jet whoosh), phaser (six swept all-pass stages: swirling notches), tremolo (volume wobble), vibrato (pitch wobble), autopan (moves the sound left–right, stereo result), ring (multiplies by a sine at rate Hz: metallic, robotic). rate is the oscillator speed in Hz, depth its strength 0…1.',
+  schema: {
+    properties: {
+      ...FX_IN,
+      mode: { type: 'string', enum: MOD_MODES, default: 'chorus', description: 'Which effect' },
+      rate: { type: 'number', minimum: 0.01, maximum: 8000, description: 'Oscillator frequency in Hz (default: 0.8 chorus, 0.3 flanger, 0.4 phaser, 5 tremolo and vibrato, 0.5 autopan, 440 ring)' },
+      depth: { type: 'number', default: 0.6, minimum: 0, maximum: 1, description: 'Strength of the modulation' },
+      mix: { type: 'number', default: 0.5, minimum: 0, maximum: 1, description: 'Wet share (chorus, flanger, phaser, ring; the others are always fully processed)' },
+      feedback: { type: 'number', minimum: 0, maximum: 0.95, description: 'Resonance of flanger and phaser (default 0.5 flanger, 0.4 phaser, 0 chorus)' },
+      ...OUT,
+    },
+    required: ['input'],
+  },
+  examples: ['audio.modulate input=pad.wav mode=chorus', 'audio.modulate input=drums.wav mode=flanger rate=0.2 feedback=0.7', 'audio.modulate input=voice.wav mode=ring rate=60 mix=1'],
+  async run(args) {
+    const a = await load(args.input), mode = args.mode, rate = args.rate ?? { chorus: 0.8, flanger: 0.3, phaser: 0.4, tremolo: 5, vibrato: 5, autopan: 0.5, ring: 440 }[mode], feedback = args.feedback ?? { flanger: 0.5, phaser: 0.4 }[mode] ?? 0;
+    if (mode === 'ring' && rate >= a.sr / 2) throw new Error(`rate ${rate} Hz must be below half the sample rate`);
+    const out = modulate(a.ch.slice(0, 2), a.sr, { mode, rate, depth: args.depth, mix: args.mix, feedback });
+    return { ...(await writeOut(out, a.sr, args, args.input, mode, a.bitDepth)), mode, rate, depth: args.depth, feedback, channels: out.length, peakAfterDb: dB(peakOf(out)) };
+  },
+});
+register({
+  name: 'audio.distort',
+  description: 'Distortion and lo-fi by wave-shaping. mode: overdrive (smooth tanh saturation), tube (asymmetric, even harmonics, warmer), fuzz (hard clipping), fold (wave folding: bright and buzzy as drive rises), bitcrush (reduce to bits of resolution and hold every downsample-th sample: old sampler / console sound). driveDb pushes the signal into the shaper (0 dB = the input peak just reaches the shaper\'s knee); tone is a low-pass after it. The output is matched to the input peak unless keepLevel=false.',
+  schema: {
+    properties: {
+      ...FX_IN,
+      mode: { type: 'string', enum: DRIVE_MODES, default: 'overdrive', description: 'Shaper type' },
+      driveDb: { type: 'number', default: 12, minimum: -12, maximum: 60, description: 'Gain into the shaper in dB (more = dirtier; not used by bitcrush)' },
+      tone: { type: 'number', minimum: 100, maximum: 20000, description: 'Low-pass after the shaper, Hz (default: none)' },
+      bits: { type: 'integer', default: 8, minimum: 1, maximum: 16, description: 'bitcrush: bits of resolution' },
+      downsample: { type: 'integer', default: 4, minimum: 1, maximum: 64, description: 'bitcrush: keep every n-th sample (sample-rate reduction, aliasing on purpose)' },
+      mix: { type: 'number', default: 1, minimum: 0, maximum: 1, description: 'Wet share: 1 = fully distorted' },
+      keepLevel: { type: 'boolean', default: true, description: 'Scale the result to the input peak level' },
+      ...OUT,
+    },
+    required: ['input'],
+  },
+  examples: ['audio.distort input=guitar.wav mode=overdrive driveDb=18 tone=5000', 'audio.distort input=drums.wav mode=bitcrush bits=6 downsample=6'],
+  async run(args) {
+    const a = await load(args.input), pk = peakOf(a.ch) || 1, crush = args.mode === 'bitcrush', drive = crush ? 1 / pk : lin(args.driveDb) / pk;
+    if (args.tone && args.tone >= a.sr / 2) throw new Error(`tone ${args.tone} Hz must be below half the sample rate`);
+    const out = a.ch.map((x) => { const y = shape(x, { mode: args.mode, drive, bits: args.bits, hold: args.downsample }); if (args.tone) svf(y, a.sr, 'lowpass', args.tone, 0.707); for (let i = 0; i < y.length; i++) y[i] = y[i] * pk * args.mix + x[i] * (1 - args.mix); return y; });
+    if (args.keepLevel) { const g = pk / (peakOf(out) || 1); for (const y of out) for (let i = 0; i < y.length; i++) y[i] *= g; }
+    return { ...(await writeOut(out, a.sr, args, args.input, args.mode, a.bitDepth)), mode: args.mode, ...(crush ? { bits: args.bits, downsample: args.downsample } : { driveDb: args.driveDb }), rmsBeforeDb: dB(rmsOf(a.ch)), rmsAfterDb: dB(rmsOf(out)), peakAfterDb: dB(peakOf(out)) };
+  },
+});
+register({
+  name: 'audio.compress',
+  description: 'Dynamic range compressor: turns loud passages down so the whole can be turned up. Levels above thresholdDb are reduced by ratio (4 = every 4 dB over the threshold comes out as 1 dB); attackMs / releaseMs set how fast the gain reacts and recovers; kneeDb softens the onset. ratio ≥ 20 with a short attack acts as a limiter (lookaheadMs lets it catch peaks before they pass). makeup=auto raises the result back to the input peak. Channels are linked. Returns the largest and average gain reduction and the change in RMS.',
+  schema: {
+    properties: {
+      ...FX_IN,
+      thresholdDb: { type: 'number', default: -18, minimum: -80, maximum: 0, description: 'Level in dBFS above which gain is reduced' },
+      ratio: { type: 'number', default: 4, minimum: 1, maximum: 100, description: 'Compression ratio (1 = off, 4 = moderate, ≥ 20 = limiting)' },
+      attackMs: { type: 'number', default: 8, minimum: 0.05, maximum: 500, description: 'Time to clamp down, milliseconds' },
+      releaseMs: { type: 'number', default: 150, minimum: 1, maximum: 5000, description: 'Time to recover, milliseconds' },
+      kneeDb: { type: 'number', default: 6, minimum: 0, maximum: 40, description: 'Width of the soft knee around the threshold in dB (0 = hard knee)' },
+      lookaheadMs: { type: 'number', default: 0, minimum: 0, maximum: 50, description: 'Look this far ahead when measuring the level (for limiting)' },
+      makeup: { type: ['string', 'number'], default: 'auto', description: 'Gain after compression: "auto" (back to the input peak), or a number of dB' },
+      ...OUT,
+    },
+    required: ['input'],
+  },
+  examples: ['audio.compress input=voice.wav thresholdDb=-20 ratio=3', 'audio.compress input=mix.wav thresholdDb=-6 ratio=30 attackMs=0.5 lookaheadMs=5 releaseMs=80'],
+  async run(args) {
+    const a = await load(args.input), res = compress(a.ch, a.sr, { threshold: args.thresholdDb, ratio: args.ratio, attack: args.attackMs / 1000, release: args.releaseMs / 1000, knee: args.kneeDb, lookahead: args.lookaheadMs / 1000 });
+    const auto = args.makeup === 'auto', mk = auto ? (peakOf(a.ch) || 1) / (peakOf(res.chs) || 1) : lin(Number(args.makeup));
+    if (!auto && !Number.isFinite(mk)) throw new Error(`makeup must be "auto" or a number of dB (got "${args.makeup}")`);
+    for (const y of res.chs) for (let i = 0; i < y.length; i++) y[i] *= mk;
+    return { ...(await writeOut(res.chs, a.sr, args, args.input, 'comp', a.bitDepth)), thresholdDb: args.thresholdDb, ratio: args.ratio, maxReductionDb: r(res.maxReduction, 2), meanReductionDb: r(res.meanReduction, 2), makeupDb: r(adb(mk), 2), rmsBeforeDb: dB(rmsOf(a.ch)), rmsAfterDb: dB(rmsOf(res.chs)), peakAfterDb: dB(peakOf(res.chs)) };
+  },
+});
+
+// ═════════════════════════════════════════════════════ visualize ══
+register({
+  name: 'audio.visualize',
+  description: 'Turn a sound into a video of itself: animated spectrum bars (the FFT, with falling peak caps) over the waveform, with a playhead moving through the whole file, and the audio as the soundtrack. style: bars (spectrum standing on the waveform), mirror (bars growing both ways from the centre line, over the waveform), radial (spectrum as a ring around the live wave), scope (oscilloscope trace over a faint spectrum). theme: phosphor (terminal green), amber, neon, dark, light. Writes MP4 (H.264 + AAC) or WebM, ready to post. The same animation plays live when an audio file is opened in the viewport.',
+  schema: {
+    properties: {
+      input: { type: 'string', description: 'VFS path of the audio (or a video whose sound to draw)' },
+      output: { type: 'string', description: 'VFS path to write (default: <input>.viz.mp4); the extension selects the container' },
+      style: { type: 'string', enum: VIZ_STYLES, default: 'bars', description: 'Kind of animation' },
+      theme: { type: 'string', enum: VIZ_THEMES, default: 'phosphor', description: 'Colours' },
+      width: { type: 'integer', default: 1280, minimum: 160, maximum: 3840, description: 'Frame width in pixels (rounded down to even)' },
+      height: { type: 'integer', default: 720, minimum: 120, maximum: 2160, description: 'Frame height in pixels (rounded down to even). 1080×1920 gives a vertical video' },
+      fps: { type: 'number', default: 30, minimum: 5, maximum: 60, description: 'Frames per second' },
+      bands: { type: 'integer', default: 64, minimum: 8, maximum: 256, description: 'Number of spectrum bars (log-spaced, 40 Hz – 16 kHz)' },
+      title: { type: 'string', description: 'Text in the top-left corner (default: the file name; pass an empty string for none)' },
+      ...RANGE,
+      format: { type: 'string', enum: ['auto', 'mp4', 'webm'], default: 'auto', description: 'Container; auto = from the output extension, else mp4' },
+      quality: { type: 'string', enum: ['low', 'medium', 'high', 'very-high'], default: 'high', description: 'Video quality preset' },
+      backend: { type: 'string', enum: ['auto', 'webcodecs', 'ffmpeg'], default: 'auto', description: 'auto = WebCodecs, falling back to ffmpeg.wasm (slow) when the browser cannot encode' },
+      hardware: { type: 'string', enum: ['auto', 'hardware', 'software'], default: 'auto', description: 'WebCodecs only: prefer or require a hardware encoder' },
+    },
+    required: ['input'],
+  },
+  examples: ['audio.visualize input=song.mp3', 'audio.visualize input=voice.wav style=mirror theme=neon width=1080 height=1920', 'audio.visualize input=mix.wav style=radial start=30 end=45 output=clip.webm'],
+  async run(args, ctx) {
+    const a = await load(args.input), [s0, s1] = range(a, args), W = args.width & ~1, H = args.height & ~1, fps = args.fps, dur = (s1 - s0) / a.sr, frames = Math.max(1, Math.ceil(dur * fps));
+    if (frames > 20000) throw new Error(`${frames} frames requested — the limit is 20000 (lower fps, or pick a range with start/end)`);
+    const oext = args.output ? vfs.extOf(args.output) : '', format = args.format !== 'auto' ? args.format : oext === 'webm' ? 'webm' : 'mp4';
+    const viz = createViz(a, { width: W, height: H, style: args.style, theme: args.theme, bands: args.bands, title: args.title ?? vfs.stat(args.input).path, s0, s1 });
+    const cv = canvasOf(W, H), g = cv.getContext('2d'), out = vfs.out(args.output, args.input, 'viz', format);
+    const { encodeCanvas } = await import('./video.js');
+    const tmp = vfs.unique(`.audio-viz-${Date.now()}-${++tmpSeq}`, 'wav'); // the soundtrack: exactly the drawn range
+    await vfs.write(tmp, encodeWav(sub(a, s0, s1).slice(0, 2), a.sr, 16).bytes, { mime: 'audio/wav' });
+    let res;
+    try { res = await encodeCanvas(cv, { frames, fps, format, quality: args.quality, backend: args.backend, hardware: args.hardware, output: out, audio: tmp, paint: (f) => viz.draw(g, f / fps) }, ctx); } finally { vfs.rm(tmp); }
+    ctx.progress(1, 'done');
+    return { ...res, style: args.style, theme: args.theme, width: W, height: H, fps, frames, bands: args.bands, sourceSeconds: r(dur, 4) };
+  },
+});
+
 // ══════════════════════════════════════════════════════ previewer ══
-// Waveform overview above the native player.
+// The sound moving: spectrum over the waveform, following the native player. Click the waveform to seek.
 M.registerPreviewer(
   (stat) => /^audio\//.test(stat.mime || ''),
   async (stat, el) => {
     el.replaceChildren();
-    const wrap = document.createElement('div'); wrap.style.cssText = 'display:flex;flex-direction:column;gap:8px;align-items:stretch;width:100%';
+    const wrap = document.createElement('div'); wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:stretch;width:100%;max-height:100%;min-height:0';
+    const au = document.createElement('audio'); au.controls = true; au.preload = 'auto'; au.src = vfs.url(stat.path); au.style.cssText = 'width:100%;flex:none';
     try {
-      const a = await load(stat.path);
-      const w = renderWaveform(a, 0, a.n, { channel: 'all', rms: true, scale: 'full', theme: 'phosphor', width: 1200, height: a.ch.length > 1 ? 380 : 280, title: stat.path });
-      const { bytes } = await canvasBytes(w.canvas, 'png');
-      const img = document.createElement('img'); img.src = URL.createObjectURL(new Blob([bytes], { type: 'image/png' })); img.alt = `waveform of ${stat.path}`; img.style.cssText = 'max-width:100%;height:auto;display:block';
-      img.onload = () => URL.revokeObjectURL(img.src);
-      wrap.appendChild(img);
-    } catch (e) { const p = document.createElement('div'); p.textContent = `waveform unavailable: ${e.message}`; wrap.appendChild(p); }
-    const au = document.createElement('audio'); au.controls = true; au.src = vfs.url(stat.path); au.style.width = '100%';
+      const a = await load(stat.path), dpr = Math.min(2, globalThis.devicePixelRatio || 1), W = Math.max(480, Math.min(1600, Math.round((el.clientWidth || 800) * dpr))) & ~1, H = Math.round(W * 0.36) & ~1;
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H; cv.title = 'click the waveform to seek, anywhere else to play / pause';
+      cv.style.cssText = 'width:100%;height:auto;min-height:0;flex:0 1 auto;object-fit:contain;display:block;cursor:pointer';
+      const g = cv.getContext('2d'); let style = 'bars', viz = null;
+      try { style = localStorage.getItem('mu.viz') || 'bars'; } catch { /* storage blocked */ }
+      const build = () => { viz = createViz(a, { width: W, height: H, style, theme: 'phosphor', title: stat.path }); };
+      const paint = () => viz.draw(g, au.currentTime || 0);
+      let raf = 0; const loop = () => { raf = 0; if (!cv.isConnected) { au.pause(); return; } paint(); if (!au.paused && !au.ended) raf = requestAnimationFrame(loop); };
+      au.addEventListener('play', () => { if (!raf) raf = requestAnimationFrame(loop); });
+      for (const ev of ['seeked', 'pause', 'ended', 'timeupdate']) au.addEventListener(ev, () => { if (!raf) paint(); });
+      cv.addEventListener('click', (e) => { const b = cv.getBoundingClientRect(), t = viz.seekAt((e.clientX - b.left) * W / b.width, (e.clientY - b.top) * H / b.height); if (t !== null) { au.currentTime = t; paint(); } else if (au.paused) au.play().catch(() => {}); else au.pause(); });
+      const bar = document.createElement('div'); bar.style.cssText = 'display:flex;gap:6px;flex:none;flex-wrap:wrap;align-items:center;font-size:12px';
+      const btnCss = 'font:inherit;background:none;color:inherit;border:1px solid currentColor;padding:1px 8px;cursor:pointer';
+      const btns = VIZ_STYLES.map((s) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = s; b.style.cssText = btnCss; b.onclick = () => { style = s; try { localStorage.setItem('mu.viz', s); } catch { /* storage blocked */ } build(); paint(); mark(); }; bar.appendChild(b); return b; });
+      const mark = () => btns.forEach((b) => { b.style.opacity = b.textContent === style ? '1' : '0.45'; });
+      const vid = document.createElement('button'); vid.type = 'button'; vid.textContent = '→ video'; vid.title = 'render this animation to an MP4 (audio.visualize)'; vid.style.cssText = `${btnCss};margin-left:auto`;
+      vid.onclick = () => M.exec(`audio.visualize input="${stat.path}" style=${style}`); bar.appendChild(vid);
+      build(); mark(); paint(); wrap.append(cv, bar);
+    } catch (e) { const p = document.createElement('div'); p.textContent = `visualiser unavailable: ${e.message}`; wrap.appendChild(p); }
     wrap.appendChild(au); el.appendChild(wrap);
   },
 );

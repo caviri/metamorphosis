@@ -956,6 +956,130 @@
    "readOnly": true
   },
   {
+   "name": "audio.additive",
+   "room": "audio",
+   "description": "Build a tone from its harmonics: harmonics[k] is the amplitude of partial k+1 (so [1, 0, 0.33, 0, 0.2] is the start of a square wave). Optional phases (degrees), inharmonicity (stretches the partials as in a stiff string: f_k = k·f·√(1 + B·k²)), decay (seconds; higher partials die faster by decayTilt) for a struck or plucked character. Returns the exact frequency and level of every partial — a known-answer signal for testing audio.spectrum, filters and codecs. Deterministic.",
+   "inputSchema": {
+    "properties": {
+     "harmonics": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 1,
+      "maxItems": 256,
+      "default": [
+       1,
+       0.5,
+       0.333,
+       0.25,
+       0.2,
+       0.167
+      ],
+      "description": "Relative amplitude of partials 1, 2, 3, … (0 = absent)"
+     },
+     "frequency": {
+      "type": [
+       "string",
+       "number"
+      ],
+      "default": "220",
+      "description": "Fundamental in Hz, or a note name such as A3"
+     },
+     "phases": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "description": "Starting phase of each partial in degrees (default 0 = sine phase)"
+     },
+     "inharmonicity": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 0.01,
+      "description": "B coefficient; 0 = exact harmonics, 0.0004 ≈ piano mid-range"
+     },
+     "duration": {
+      "type": "number",
+      "default": 2,
+      "minimum": 0.01,
+      "maximum": 600,
+      "description": "Length in seconds"
+     },
+     "decay": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 120,
+      "description": "Time in seconds for the fundamental to fall by 60 dB (default: no decay, steady tone)"
+     },
+     "decayTilt": {
+      "type": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 4,
+      "description": "How much faster higher partials decay: partial k decays k^tilt times faster"
+     },
+     "fadeMs": {
+      "type": "number",
+      "default": 10,
+      "minimum": 0,
+      "maximum": 60000,
+      "description": "Fade the start and end by this many milliseconds"
+     },
+     "level": {
+      "type": "number",
+      "default": -6,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level in dBFS"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 48000,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: additive.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
    "name": "audio.channels",
    "room": "audio",
    "description": "Rearrange channels. op=mono: average all channels into one. split: write each channel as its own mono file. swap: exchange left and right. pick: keep one channel (index). dup: duplicate a mono file to stereo. merge: combine several mono files (inputs) into one multi-channel file. Returns the written file(s).",
@@ -1024,6 +1148,270 @@
       "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
      }
     },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.chord",
+   "room": "audio",
+   "description": "Turn a chord progression written as chord symbols into audio: \"Am F C G\", \"Dm7 G7 Cmaj7:8\", \"C/E\". Each chord lasts 4 beats unless :beats is given; R is a rest. style: block (held chords), strum (notes rolled low to high), arpeggio (up and down, rate notes per beat), pulse (the chord repeated rate times per beat). A bass note an octave below is added unless bass=false. Returns the notes of every chord, so it also answers \"which notes are in F#m7b5\". Deterministic.",
+   "inputSchema": {
+    "properties": {
+     "progression": {
+      "type": "string",
+      "description": "Chord symbols separated by spaces, optional :beats per chord. Example: \"Am F C G:8\""
+     },
+     "style": {
+      "type": "string",
+      "enum": [
+       "block",
+       "strum",
+       "arpeggio",
+       "pulse"
+      ],
+      "default": "block",
+      "description": "How the chords are played"
+     },
+     "instrument": {
+      "type": "string",
+      "enum": [
+       "sine",
+       "triangle",
+       "square",
+       "saw",
+       "chip",
+       "piano",
+       "bell",
+       "glass",
+       "marimba",
+       "organ",
+       "pluck",
+       "guitar",
+       "harp",
+       "bass",
+       "acid",
+       "pad",
+       "strings",
+       "brass",
+       "lead",
+       "flute",
+       "kalimba"
+      ],
+      "default": "piano",
+      "description": "Which instrument plays"
+     },
+     "octave": {
+      "type": "integer",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 7,
+      "description": "Octave of the chord root (C3 = 130.8 Hz)"
+     },
+     "rate": {
+      "type": "number",
+      "default": 2,
+      "minimum": 0.25,
+      "maximum": 16,
+      "description": "arpeggio / pulse: notes per beat"
+     },
+     "bass": {
+      "type": "boolean",
+      "default": true,
+      "description": "Add the root (or the slash-bass note) one octave below"
+     },
+     "bpm": {
+      "type": "number",
+      "default": 100,
+      "minimum": 10,
+      "maximum": 600,
+      "description": "Tempo in beats per minute"
+     },
+     "loops": {
+      "type": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 64,
+      "description": "Repeat the progression this many times"
+     },
+     "swing": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Swing of the eighth notes, 0…1"
+     },
+     "reverb": {
+      "type": "number",
+      "default": 0.2,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Amount of room reverb (0 = dry)"
+     },
+     "channels": {
+      "type": "integer",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 2,
+      "description": "1 = mono, 2 = stereo"
+     },
+     "level": {
+      "type": "number",
+      "default": -3,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level of the result in dBFS (the mix is scaled so its largest sample lands here)"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 48000,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed (same args + seed = same samples)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: chords.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 (default) or 24-bit PCM, 32 = float"
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "progression"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.compress",
+   "room": "audio",
+   "description": "Dynamic range compressor: turns loud passages down so the whole can be turned up. Levels above thresholdDb are reduced by ratio (4 = every 4 dB over the threshold comes out as 1 dB); attackMs / releaseMs set how fast the gain reacts and recovers; kneeDb softens the onset. ratio ≥ 20 with a short attack acts as a limiter (lookaheadMs lets it catch peaks before they pass). makeup=auto raises the result back to the input peak. Channels are linked. Returns the largest and average gain reduction and the change in RMS.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the source audio"
+     },
+     "thresholdDb": {
+      "type": "number",
+      "default": -18,
+      "minimum": -80,
+      "maximum": 0,
+      "description": "Level in dBFS above which gain is reduced"
+     },
+     "ratio": {
+      "type": "number",
+      "default": 4,
+      "minimum": 1,
+      "maximum": 100,
+      "description": "Compression ratio (1 = off, 4 = moderate, ≥ 20 = limiting)"
+     },
+     "attackMs": {
+      "type": "number",
+      "default": 8,
+      "minimum": 0.05,
+      "maximum": 500,
+      "description": "Time to clamp down, milliseconds"
+     },
+     "releaseMs": {
+      "type": "number",
+      "default": 150,
+      "minimum": 1,
+      "maximum": 5000,
+      "description": "Time to recover, milliseconds"
+     },
+     "kneeDb": {
+      "type": "number",
+      "default": 6,
+      "minimum": 0,
+      "maximum": 40,
+      "description": "Width of the soft knee around the threshold in dB (0 = hard knee)"
+     },
+     "lookaheadMs": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 50,
+      "description": "Look this far ahead when measuring the level (for limiting)"
+     },
+     "makeup": {
+      "type": [
+       "string",
+       "number"
+      ],
+      "default": "auto",
+      "description": "Gain after compression: \"auto\" (back to the input peak), or a number of dB"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: derived from the input name). Its extension selects the format when \"format\" is not given."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "input"
+    ],
     "type": "object"
    },
    "gpu": false,
@@ -1161,6 +1549,386 @@
     "required": [
      "input"
     ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.delay",
+   "room": "audio",
+   "description": "Echo: repeat the sound after timeMs, each repeat quieter by feedback (0.5 = half as loud each time). Give bpm and beats instead of timeMs to lock the echoes to a tempo (beats=0.75 at 120 bpm = dotted eighth). pingpong bounces the repeats between left and right (stereo result). damping rolls the highs off each repeat like a tape echo. The result is longer than the input by the echo tail.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the source audio"
+     },
+     "timeMs": {
+      "type": "number",
+      "default": 300,
+      "minimum": 1,
+      "maximum": 5000,
+      "description": "Delay time in milliseconds (ignored when bpm is given)"
+     },
+     "bpm": {
+      "type": "number",
+      "minimum": 20,
+      "maximum": 400,
+      "description": "Tempo to synchronise to; the delay becomes beats × 60 ÷ bpm seconds"
+     },
+     "beats": {
+      "type": "number",
+      "default": 0.5,
+      "minimum": 0.03125,
+      "maximum": 8,
+      "description": "With bpm: delay length in beats (0.5 = eighth note, 0.75 = dotted eighth)"
+     },
+     "feedback": {
+      "type": "number",
+      "default": 0.4,
+      "minimum": 0,
+      "maximum": 0.95,
+      "description": "Share of each echo fed back into the delay"
+     },
+     "mix": {
+      "type": "number",
+      "default": 0.35,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Wet share: 0 = dry only, 1 = echoes only"
+     },
+     "pingpong": {
+      "type": "boolean",
+      "default": false,
+      "description": "Alternate the echoes left and right"
+     },
+     "damping": {
+      "type": "number",
+      "default": 6000,
+      "minimum": 200,
+      "maximum": 20000,
+      "description": "Low-pass in the feedback path, Hz (lower = darker repeats)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: derived from the input name). Its extension selects the format when \"format\" is not given."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.distort",
+   "room": "audio",
+   "description": "Distortion and lo-fi by wave-shaping. mode: overdrive (smooth tanh saturation), tube (asymmetric, even harmonics, warmer), fuzz (hard clipping), fold (wave folding: bright and buzzy as drive rises), bitcrush (reduce to bits of resolution and hold every downsample-th sample: old sampler / console sound). driveDb pushes the signal into the shaper (0 dB = the input peak just reaches the shaper's knee); tone is a low-pass after it. The output is matched to the input peak unless keepLevel=false.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the source audio"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "overdrive",
+       "tube",
+       "fuzz",
+       "fold",
+       "bitcrush"
+      ],
+      "default": "overdrive",
+      "description": "Shaper type"
+     },
+     "driveDb": {
+      "type": "number",
+      "default": 12,
+      "minimum": -12,
+      "maximum": 60,
+      "description": "Gain into the shaper in dB (more = dirtier; not used by bitcrush)"
+     },
+     "tone": {
+      "type": "number",
+      "minimum": 100,
+      "maximum": 20000,
+      "description": "Low-pass after the shaper, Hz (default: none)"
+     },
+     "bits": {
+      "type": "integer",
+      "default": 8,
+      "minimum": 1,
+      "maximum": 16,
+      "description": "bitcrush: bits of resolution"
+     },
+     "downsample": {
+      "type": "integer",
+      "default": 4,
+      "minimum": 1,
+      "maximum": 64,
+      "description": "bitcrush: keep every n-th sample (sample-rate reduction, aliasing on purpose)"
+     },
+     "mix": {
+      "type": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Wet share: 1 = fully distorted"
+     },
+     "keepLevel": {
+      "type": "boolean",
+      "default": true,
+      "description": "Scale the result to the input peak level"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: derived from the input name). Its extension selects the format when \"format\" is not given."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.drums",
+   "room": "audio",
+   "description": "Drum machine: write a beat as step patterns, one string per drum, and get audio. Each character is one step (default 4 steps per beat = sixteenth notes): x = hit, X = accent, o = ghost note, . = rest; spaces and | are ignored. Voices: kick, snare, hat, openhat, clap, rim, lowtom, tom, hitom, cowbell, crash, ride, shaker. kit: 808 (long boomy electronic), rock (short acoustic-like), chip (8-bit console). preset starts from a ready-made groove (rock, house, hiphop, dnb, techno, bossa, funk, reggae, waltz); any voice you pass replaces that voice in the preset. Patterns of different length repeat under the longest (polymetre). A closed hat cuts a ringing open hat. Deterministic.",
+   "inputSchema": {
+    "properties": {
+     "preset": {
+      "type": "string",
+      "enum": [
+       "rock",
+       "house",
+       "hiphop",
+       "dnb",
+       "techno",
+       "bossa",
+       "funk",
+       "reggae",
+       "waltz"
+      ],
+      "description": "Ready-made one-bar groove to start from (default: rock when no pattern is given)"
+     },
+     "kick": {
+      "type": "string",
+      "description": "Step pattern for the kick, e.g. \"x...x...x...x...\""
+     },
+     "snare": {
+      "type": "string",
+      "description": "Step pattern for the snare, e.g. \"x...x...x...x...\""
+     },
+     "hat": {
+      "type": "string",
+      "description": "Step pattern for the hat, e.g. \"x...x...x...x...\""
+     },
+     "openhat": {
+      "type": "string",
+      "description": "Step pattern for the openhat, e.g. \"x...x...x...x...\""
+     },
+     "clap": {
+      "type": "string",
+      "description": "Step pattern for the clap, e.g. \"x...x...x...x...\""
+     },
+     "rim": {
+      "type": "string",
+      "description": "Step pattern for the rim, e.g. \"x...x...x...x...\""
+     },
+     "lowtom": {
+      "type": "string",
+      "description": "Step pattern for the lowtom, e.g. \"x...x...x...x...\""
+     },
+     "tom": {
+      "type": "string",
+      "description": "Step pattern for the tom, e.g. \"x...x...x...x...\""
+     },
+     "hitom": {
+      "type": "string",
+      "description": "Step pattern for the hitom, e.g. \"x...x...x...x...\""
+     },
+     "cowbell": {
+      "type": "string",
+      "description": "Step pattern for the cowbell, e.g. \"x...x...x...x...\""
+     },
+     "crash": {
+      "type": "string",
+      "description": "Step pattern for the crash, e.g. \"x...x...x...x...\""
+     },
+     "ride": {
+      "type": "string",
+      "description": "Step pattern for the ride, e.g. \"x...x...x...x...\""
+     },
+     "shaker": {
+      "type": "string",
+      "description": "Step pattern for the shaker, e.g. \"x...x...x...x...\""
+     },
+     "kit": {
+      "type": "string",
+      "enum": [
+       "808",
+       "rock",
+       "chip"
+      ],
+      "default": "808",
+      "description": "Drum sound set"
+     },
+     "bpm": {
+      "type": "number",
+      "default": 120,
+      "minimum": 20,
+      "maximum": 400,
+      "description": "Tempo in beats per minute"
+     },
+     "steps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 12,
+      "description": "Steps per beat: 4 = sixteenths (default), 3 = triplets, 2 = eighths"
+     },
+     "loops": {
+      "type": "integer",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 256,
+      "description": "How many times the pattern repeats"
+     },
+     "swing": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Delay every second step: 0 = straight, 1 = full triplet shuffle"
+     },
+     "humanize": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Random timing (up to ±12 ms) and loudness variation, seeded"
+     },
+     "channels": {
+      "type": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 2,
+      "description": "1 = mono, 2 = stereo with the drums spread across the kit"
+     },
+     "level": {
+      "type": "number",
+      "default": -3,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level of the result in dBFS (the mix is scaled so its largest sample lands here)"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 48000,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed (same args + seed = same samples)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: drums.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 (default) or 24-bit PCM, 32 = float"
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
     "type": "object"
    },
    "gpu": false,
@@ -1449,6 +2217,130 @@
    "readOnly": false
   },
   {
+   "name": "audio.granular",
+   "room": "audio",
+   "description": "Granular resynthesis: chop a recording into short overlapping grains and scatter them into a new texture. stretch slows the scan through the source without changing pitch (4 = four times longer; 0 freezes at position), pitch transposes the grains, and the spread / jitter arguments turn a clean time-stretch into a cloud. Good for extreme slow-motion, frozen pads from any sound, and shimmer. Stereo result. Deterministic per seed. For a clean modest speed change use audio.speed instead.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the source audio"
+     },
+     "stretch": {
+      "type": "number",
+      "default": 4,
+      "minimum": 0,
+      "maximum": 200,
+      "description": "How much longer the result is than the source range (0 = stay at position: a frozen moment)"
+     },
+     "duration": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 1800,
+      "description": "Length of the result in seconds (default: source length × stretch, or 10 s when stretch=0)"
+     },
+     "position": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "description": "Where in the source the scan starts, seconds"
+     },
+     "grainMs": {
+      "type": "number",
+      "default": 90,
+      "minimum": 5,
+      "maximum": 1000,
+      "description": "Grain length in milliseconds (short = grainy, long = smooth)"
+     },
+     "density": {
+      "type": "number",
+      "default": 4,
+      "minimum": 0.5,
+      "maximum": 32,
+      "description": "Average number of grains sounding at once"
+     },
+     "pitch": {
+      "type": "number",
+      "default": 0,
+      "minimum": -36,
+      "maximum": 36,
+      "description": "Transpose the grains by this many semitones"
+     },
+     "pitchSpread": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 24,
+      "description": "Random detune per grain, ± semitones"
+     },
+     "jitterMs": {
+      "type": "number",
+      "default": 20,
+      "minimum": 0,
+      "maximum": 5000,
+      "description": "Random offset of each grain's source position, ± milliseconds"
+     },
+     "reverse": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Probability that a grain plays backwards"
+     },
+     "spread": {
+      "type": "number",
+      "default": 0.7,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Stereo width of the cloud (0 = centre)"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: derived from the input name). Its extension selects the format when \"format\" is not given."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
    "name": "audio.info",
    "room": "audio",
    "description": "Identify an audio file: container and codec sniffed from the header bytes (wav, aiff, mp3, flac, ogg vorbis/opus, m4a/mp4, webm/mkv, adts), duration, sample rate, channels, bit depth, average bitrate (file bits ÷ duration) and tags (ID3v2/v1, Vorbis comments, MP4 ilst, RIFF INFO). Reads headers only unless they lack duration/rate/channels, in which case the file is decoded to measure them. Use first on any unknown audio file.",
@@ -1476,6 +2368,195 @@
    },
    "gpu": false,
    "readOnly": true
+  },
+  {
+   "name": "audio.instrument",
+   "room": "audio",
+   "description": "Play a melody or chords on a synthesised instrument and write it as audio. Instruments: sine (pure sine), triangle (triangle wave), square (square wave), saw (sawtooth wave), chip (8-bit console pulse (25 % duty, aliased on purpose)), piano (electric piano (FM tine)), bell (FM bell, long ring), glass (glassy FM chime), marimba (wooden mallet (FM)), organ (drawbar organ (additive)), pluck (plucked string (Karplus–Strong)), guitar (nylon guitar (darker Karplus–Strong)), harp (bright harp, long decay), bass (round synth bass), acid (squelchy resonant saw bass), pad (slow detuned saw pad), strings (string section with vibrato), brass (synth brass), lead (mono lead (pulse + saw, vibrato)), flute (breathy flute), kalimba (thumb piano). notes: Space-separated tokens: a note (A4, C#3, Bb2) or a frequency in Hz; several joined by + sound together; R is a rest; :beats sets the length (default 1; fractions like 1/3 work); @velocity sets loudness 0…1; | bar lines are ignored. Example: \"E4:0.5 D4:0.5 C4:2 R C4+E4+G4:4@0.6\". The envelope and filter of every instrument can be overridden (attack, decay, sustain, release, cutoff, resonance, vibrato); reverb adds a room. Deterministic. For several instruments at once or drums underneath use audio.sequence; for chord symbols use audio.chord.",
+   "inputSchema": {
+    "properties": {
+     "notes": {
+      "type": "string",
+      "description": "Space-separated tokens: a note (A4, C#3, Bb2) or a frequency in Hz; several joined by + sound together; R is a rest; :beats sets the length (default 1; fractions like 1/3 work); @velocity sets loudness 0…1; | bar lines are ignored. Example: \"E4:0.5 D4:0.5 C4:2 R C4+E4+G4:4@0.6\""
+     },
+     "instrument": {
+      "type": "string",
+      "enum": [
+       "sine",
+       "triangle",
+       "square",
+       "saw",
+       "chip",
+       "piano",
+       "bell",
+       "glass",
+       "marimba",
+       "organ",
+       "pluck",
+       "guitar",
+       "harp",
+       "bass",
+       "acid",
+       "pad",
+       "strings",
+       "brass",
+       "lead",
+       "flute",
+       "kalimba"
+      ],
+      "default": "piano",
+      "description": "Which instrument plays"
+     },
+     "bpm": {
+      "type": "number",
+      "default": 120,
+      "minimum": 10,
+      "maximum": 600,
+      "description": "Tempo in beats per minute"
+     },
+     "swing": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Delay every second eighth note: 0 = straight, 1 = full triplet swing"
+     },
+     "gate": {
+      "type": "number",
+      "default": 0.92,
+      "minimum": 0.05,
+      "maximum": 1,
+      "description": "Fraction of each note length the key is held (lower = more staccato)"
+     },
+     "transpose": {
+      "type": "number",
+      "default": 0,
+      "minimum": -48,
+      "maximum": 48,
+      "description": "Shift every note by this many semitones"
+     },
+     "tuning": {
+      "type": "number",
+      "default": 440,
+      "minimum": 300,
+      "maximum": 600,
+      "description": "Frequency of A4 in Hz"
+     },
+     "attack": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 20,
+      "description": "Override the attack time in seconds"
+     },
+     "decay": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 30,
+      "description": "Override the decay time in seconds"
+     },
+     "sustain": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Override the sustain level 0…1"
+     },
+     "release": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 30,
+      "description": "Override the release time in seconds (how long a note rings after it ends)"
+     },
+     "cutoff": {
+      "type": "number",
+      "minimum": 20,
+      "maximum": 20000,
+      "description": "Low-pass cutoff in Hz for the filtered instruments (default: follows the note)"
+     },
+     "resonance": {
+      "type": "number",
+      "minimum": 0.3,
+      "maximum": 30,
+      "description": "Filter resonance (Q); above ~5 it whistles"
+     },
+     "vibrato": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 200,
+      "description": "Vibrato depth in cents (0 = none; default: the instrument's own)"
+     },
+     "reverb": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Amount of room reverb to blend in (0 = dry)"
+     },
+     "channels": {
+      "type": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 2,
+      "description": "1 = mono, 2 = stereo (only the reverb differs between the sides)"
+     },
+     "level": {
+      "type": "number",
+      "default": -3,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level of the result in dBFS (the mix is scaled so its largest sample lands here)"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 48000,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed (same args + seed = same samples)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: <instrument>.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 (default) or 24-bit PCM, 32 = float"
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "notes"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
   },
   {
    "name": "audio.mix",
@@ -1550,6 +2631,97 @@
     },
     "required": [
      "inputs"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.modulate",
+   "room": "audio",
+   "description": "Modulation effects driven by a slow oscillator. mode: chorus (three detuned copies: thicker, wider), flanger (very short swept delay with feedback: jet whoosh), phaser (six swept all-pass stages: swirling notches), tremolo (volume wobble), vibrato (pitch wobble), autopan (moves the sound left–right, stereo result), ring (multiplies by a sine at rate Hz: metallic, robotic). rate is the oscillator speed in Hz, depth its strength 0…1.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the source audio"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "chorus",
+       "flanger",
+       "phaser",
+       "tremolo",
+       "vibrato",
+       "autopan",
+       "ring"
+      ],
+      "default": "chorus",
+      "description": "Which effect"
+     },
+     "rate": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 8000,
+      "description": "Oscillator frequency in Hz (default: 0.8 chorus, 0.3 flanger, 0.4 phaser, 5 tremolo and vibrato, 0.5 autopan, 440 ring)"
+     },
+     "depth": {
+      "type": "number",
+      "default": 0.6,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Strength of the modulation"
+     },
+     "mix": {
+      "type": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Wet share (chorus, flanger, phaser, ring; the others are always fully processed)"
+     },
+     "feedback": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 0.95,
+      "description": "Resonance of flanger and phaser (default 0.5 flanger, 0.4 phaser, 0 chorus)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: derived from the input name). Its extension selects the format when \"format\" is not given."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "input"
     ],
     "type": "object"
    },
@@ -1923,6 +3095,98 @@
    "readOnly": false
   },
   {
+   "name": "audio.reverb",
+   "room": "audio",
+   "description": "Add room reverberation (Freeverb: eight damped comb filters and four all-pass filters per side). room sets the size / decay time, damping how quickly the highs die (0 = bright hall, 1 = soft carpeted room), mix the wet share, predelayMs the gap before the first reflection. The result is stereo and longer than the input by the reverb tail. Peaks can rise: check clippedSamples, or lower the level first.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the source audio"
+     },
+     "room": {
+      "type": "number",
+      "default": 0.6,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Room size: 0 = closet, 1 = cathedral (decay time grows steeply near 1)"
+     },
+     "damping": {
+      "type": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "High-frequency absorption"
+     },
+     "mix": {
+      "type": "number",
+      "default": 0.3,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Wet share: 0 = dry only, 1 = reverb only"
+     },
+     "predelayMs": {
+      "type": "number",
+      "default": 15,
+      "minimum": 0,
+      "maximum": 500,
+      "description": "Delay before the reverb starts, milliseconds"
+     },
+     "width": {
+      "type": "number",
+      "default": 1,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Stereo width of the reverb (0 = mono)"
+     },
+     "tail": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 60,
+      "description": "Seconds added after the input for the reverb to ring out (default: chosen from room; trailing silence is trimmed)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: derived from the input name). Its extension selects the format when \"format\" is not given."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
    "name": "audio.reverse",
    "room": "audio",
    "description": "Reverse audio in time (play it backwards). Returns the new file.",
@@ -1968,6 +3232,326 @@
     "required": [
      "input"
     ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.sequence",
+   "room": "audio",
+   "description": "Arrange a small piece of music from several tracks and render it to one stereo file. tracks is an array; a melodic track is {instrument, notes, volume (dB), pan (−1 left … 1 right), transpose (semitones), gate, loop} and a drum track is {drums: {kick: \"x...x...\", snare: \"....x...\"}} or {drums: \"house\"} (a preset name) with optional kit and volume. notes: Space-separated tokens: a note (A4, C#3, Bb2) or a frequency in Hz; several joined by + sound together; R is a rest; :beats sets the length (default 1; fractions like 1/3 work); @velocity sets loudness 0…1; | bar lines are ignored. Example: \"E4:0.5 D4:0.5 C4:2 R C4+E4+G4:4@0.6\". Instruments: sine, triangle, square, saw, chip, piano, bell, glass, marimba, organ, pluck, guitar, harp, bass, acid, pad, strings, brass, lead, flute, kalimba. Drum voices: kick, snare, hat, openhat, clap, rim, lowtom, tom, hitom, cowbell, crash, ride, shaker; presets: rock, house, hiphop, dnb, techno, bossa, funk, reggae, waltz. The piece is as long as its longest track; drum tracks (and melodic tracks with loop=true) repeat to fill it. Deterministic.",
+   "inputSchema": {
+    "properties": {
+     "tracks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "description": "The tracks, e.g. [{\"instrument\":\"bass\",\"notes\":\"A1:2 F1:2\"},{\"instrument\":\"piano\",\"notes\":\"A3+C4+E4:2 F3+A3+C4:2\",\"volume\":-6},{\"drums\":\"rock\"}]",
+      "items": {
+       "type": "object",
+       "properties": {
+        "instrument": {
+         "type": "string",
+         "enum": [
+          "sine",
+          "triangle",
+          "square",
+          "saw",
+          "chip",
+          "piano",
+          "bell",
+          "glass",
+          "marimba",
+          "organ",
+          "pluck",
+          "guitar",
+          "harp",
+          "bass",
+          "acid",
+          "pad",
+          "strings",
+          "brass",
+          "lead",
+          "flute",
+          "kalimba"
+         ],
+         "description": "Instrument of a melodic track"
+        },
+        "notes": {
+         "type": "string",
+         "description": "The score of a melodic track"
+        },
+        "drums": {
+         "description": "Drum track: a preset name, or an object mapping drum voice → step pattern"
+        },
+        "kit": {
+         "type": "string",
+         "enum": [
+          "808",
+          "rock",
+          "chip"
+         ],
+         "description": "Drum sound set (default 808)"
+        },
+        "steps": {
+         "type": "integer",
+         "description": "Drum steps per beat (default 4)"
+        },
+        "volume": {
+         "type": "number",
+         "description": "Track gain in dB (default 0)"
+        },
+        "pan": {
+         "type": "number",
+         "description": "Stereo position −1 … 1 (default 0)"
+        },
+        "transpose": {
+         "type": "number",
+         "description": "Semitones"
+        },
+        "gate": {
+         "type": "number",
+         "description": "Held fraction of each note (default 0.92)"
+        },
+        "loop": {
+         "type": "boolean",
+         "description": "Repeat the track until the piece ends (default: true for drums, false otherwise)"
+        },
+        "attack": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 20,
+         "description": "Override the attack time in seconds"
+        },
+        "decay": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 30,
+         "description": "Override the decay time in seconds"
+        },
+        "sustain": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 1,
+         "description": "Override the sustain level 0…1"
+        },
+        "release": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 30,
+         "description": "Override the release time in seconds (how long a note rings after it ends)"
+        },
+        "cutoff": {
+         "type": "number",
+         "minimum": 20,
+         "maximum": 20000,
+         "description": "Low-pass cutoff in Hz for the filtered instruments (default: follows the note)"
+        },
+        "resonance": {
+         "type": "number",
+         "minimum": 0.3,
+         "maximum": 30,
+         "description": "Filter resonance (Q); above ~5 it whistles"
+        },
+        "vibrato": {
+         "type": "number",
+         "minimum": 0,
+         "maximum": 200,
+         "description": "Vibrato depth in cents (0 = none; default: the instrument's own)"
+        }
+       }
+      }
+     },
+     "bpm": {
+      "type": "number",
+      "default": 120,
+      "minimum": 10,
+      "maximum": 600,
+      "description": "Tempo in beats per minute"
+     },
+     "swing": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Swing: delays every second eighth note (melodic tracks) and every second drum step"
+     },
+     "loops": {
+      "type": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 64,
+      "description": "Repeat the whole piece this many times"
+     },
+     "reverb": {
+      "type": "number",
+      "default": 0.15,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Amount of room reverb on the whole mix (0 = dry)"
+     },
+     "tuning": {
+      "type": "number",
+      "default": 440,
+      "minimum": 300,
+      "maximum": 600,
+      "description": "Frequency of A4 in Hz"
+     },
+     "channels": {
+      "type": "integer",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 2,
+      "description": "2 = stereo (default), 1 = mono"
+     },
+     "level": {
+      "type": "number",
+      "default": -3,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level of the result in dBFS (the mix is scaled so its largest sample lands here)"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 48000,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed (same args + seed = same samples)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: sequence.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 (default) or 24-bit PCM, 32 = float"
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "tracks"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.sfx",
+   "room": "audio",
+   "description": "Generate a retro game sound effect (in the manner of sfxr): coin (pickup), laser (shot), explosion, jump, powerup, hit (hurt), blip (menu select), alarm, or random. Each seed gives a different variation of the same kind, so try a few seeds and keep the one that fits. Returns the parameter set that was used. Deterministic per seed.",
+   "inputSchema": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "coin",
+       "laser",
+       "explosion",
+       "jump",
+       "powerup",
+       "hit",
+       "blip",
+       "alarm",
+       "random"
+      ],
+      "default": "coin",
+      "description": "Kind of effect"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Variation number: every seed is a different take"
+     },
+     "pitch": {
+      "type": "number",
+      "default": 0,
+      "minimum": -36,
+      "maximum": 36,
+      "description": "Transpose the effect by this many semitones"
+     },
+     "crush": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 16,
+      "description": "Quantise to this many bits for a rougher console sound (default: off)"
+     },
+     "level": {
+      "type": "number",
+      "default": -3,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level in dBFS"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 44100,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: <type>.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 or 24 = integer PCM (clips above 0 dBFS), 32 = float (lossless for intermediates, keeps peaks above 0 dBFS). Default: same as a WAV input, else 16."
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
     "type": "object"
    },
    "gpu": false,
@@ -2583,6 +4167,117 @@
    "readOnly": true
   },
   {
+   "name": "audio.texture",
+   "room": "audio",
+   "description": "Generate an ambient sound bed of any length: rain, wind, ocean (waves breaking), fire (crackling), stream (running water), crickets (night), vinyl (record surface noise), drone (a slowly beating chord on root). intensity 0…1 makes it calmer or busier (drizzle → downpour, breeze → gale). Stereo by default, with independent left and right. Deterministic per seed. Use under a voice track, as a test signal with natural statistics, or as raw material for audio.granular.",
+   "inputSchema": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "rain",
+       "wind",
+       "ocean",
+       "fire",
+       "stream",
+       "crickets",
+       "vinyl",
+       "drone"
+      ],
+      "default": "rain",
+      "description": "Kind of ambience"
+     },
+     "duration": {
+      "type": "number",
+      "default": 10,
+      "minimum": 0.1,
+      "maximum": 1800,
+      "description": "Length in seconds"
+     },
+     "intensity": {
+      "type": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "How busy or strong: 0 = sparse and gentle, 1 = dense and heavy"
+     },
+     "root": {
+      "type": "string",
+      "default": "A1",
+      "description": "drone: root note (A1, D2, …) or a frequency in Hz"
+     },
+     "fadeMs": {
+      "type": "number",
+      "default": 400,
+      "minimum": 0,
+      "maximum": 30000,
+      "description": "Fade in and out by this many milliseconds"
+     },
+     "channels": {
+      "type": "integer",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 2,
+      "description": "2 = stereo (default), 1 = mono"
+     },
+     "level": {
+      "type": "number",
+      "default": -9,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level of the result in dBFS (the mix is scaled so its largest sample lands here)"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 48000,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed (same args + seed = same samples)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: <type>.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 (default) or 24-bit PCM, 32 = float"
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
    "name": "audio.trim",
    "room": "audio",
    "description": "Cut a time range out of an audio file (start/end or start/duration, in seconds) and write it as a new file. Sample-accurate. Returns the new file and its duration.",
@@ -2642,6 +4337,258 @@
     },
     "required": [
      "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.visualize",
+   "room": "audio",
+   "description": "Turn a sound into a video of itself: animated spectrum bars (the FFT, with falling peak caps) over the waveform, with a playhead moving through the whole file, and the audio as the soundtrack. style: bars (spectrum standing on the waveform), mirror (bars growing both ways from the centre line, over the waveform), radial (spectrum as a ring around the live wave), scope (oscilloscope trace over a faint spectrum). theme: phosphor (terminal green), amber, neon, dark, light. Writes MP4 (H.264 + AAC) or WebM, ready to post. The same animation plays live when an audio file is opened in the viewport.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the audio (or a video whose sound to draw)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: <input>.viz.mp4); the extension selects the container"
+     },
+     "style": {
+      "type": "string",
+      "enum": [
+       "bars",
+       "mirror",
+       "radial",
+       "scope"
+      ],
+      "default": "bars",
+      "description": "Kind of animation"
+     },
+     "theme": {
+      "type": "string",
+      "enum": [
+       "phosphor",
+       "amber",
+       "neon",
+       "dark",
+       "light"
+      ],
+      "default": "phosphor",
+      "description": "Colours"
+     },
+     "width": {
+      "type": "integer",
+      "default": 1280,
+      "minimum": 160,
+      "maximum": 3840,
+      "description": "Frame width in pixels (rounded down to even)"
+     },
+     "height": {
+      "type": "integer",
+      "default": 720,
+      "minimum": 120,
+      "maximum": 2160,
+      "description": "Frame height in pixels (rounded down to even). 1080×1920 gives a vertical video"
+     },
+     "fps": {
+      "type": "number",
+      "default": 30,
+      "minimum": 5,
+      "maximum": 60,
+      "description": "Frames per second"
+     },
+     "bands": {
+      "type": "integer",
+      "default": 64,
+      "minimum": 8,
+      "maximum": 256,
+      "description": "Number of spectrum bars (log-spaced, 40 Hz – 16 kHz)"
+     },
+     "title": {
+      "type": "string",
+      "description": "Text in the top-left corner (default: the file name; pass an empty string for none)"
+     },
+     "start": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Start of the range to use, seconds (default 0)"
+     },
+     "end": {
+      "type": "number",
+      "minimum": 0,
+      "description": "End of the range, seconds (default: end of file)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "mp4",
+       "webm"
+      ],
+      "default": "auto",
+      "description": "Container; auto = from the output extension, else mp4"
+     },
+     "quality": {
+      "type": "string",
+      "enum": [
+       "low",
+       "medium",
+       "high",
+       "very-high"
+      ],
+      "default": "high",
+      "description": "Video quality preset"
+     },
+     "backend": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "webcodecs",
+       "ffmpeg"
+      ],
+      "default": "auto",
+      "description": "auto = WebCodecs, falling back to ffmpeg.wasm (slow) when the browser cannot encode"
+     },
+     "hardware": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "hardware",
+       "software"
+      ],
+      "default": "auto",
+      "description": "WebCodecs only: prefer or require a hardware encoder"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "audio.voice",
+   "room": "audio",
+   "description": "Sing vowels with a formant synthesiser: a buzzing source shaped by five resonances that move between the vowels a, e, i, o, u, for a bass, tenor, alto or soprano. text is a list of tokens VOWEL@NOTE:beats, e.g. \"a@A3 e@C4 i@E4:2 R o@C4\"; the note carries over when omitted. This is a singing vowel sound (\"aaah–eeeh\"), not speech: there are no consonants and it cannot say words. Deterministic.",
+   "inputSchema": {
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "Tokens VOWEL[@NOTE][:beats]; vowels a e i o u; R = rest. Example: \"a@C3:2 o@G3:2 u@E3:4\""
+     },
+     "voice": {
+      "type": "string",
+      "enum": [
+       "bass",
+       "tenor",
+       "alto",
+       "soprano"
+      ],
+      "default": "tenor",
+      "description": "Voice type (sets the resonances and the default pitch)"
+     },
+     "bpm": {
+      "type": "number",
+      "default": 80,
+      "minimum": 10,
+      "maximum": 400,
+      "description": "Tempo in beats per minute"
+     },
+     "vibrato": {
+      "type": "number",
+      "default": 18,
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Vibrato depth in cents"
+     },
+     "glideMs": {
+      "type": "number",
+      "default": 60,
+      "minimum": 5,
+      "maximum": 2000,
+      "description": "How quickly the pitch and the vowel slide to the next token, milliseconds"
+     },
+     "breath": {
+      "type": "number",
+      "default": 0.03,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Amount of breath noise mixed into the source"
+     },
+     "reverb": {
+      "type": "number",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Amount of room reverb (0 = dry)"
+     },
+     "channels": {
+      "type": "integer",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 2,
+      "description": "1 = mono, 2 = stereo"
+     },
+     "level": {
+      "type": "number",
+      "default": -6,
+      "minimum": -120,
+      "maximum": 0,
+      "description": "Peak level of the result in dBFS (the mix is scaled so its largest sample lands here)"
+     },
+     "sampleRate": {
+      "type": "integer",
+      "default": 48000,
+      "minimum": 8000,
+      "maximum": 192000,
+      "description": "Sample rate in Hz"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed (same args + seed = same samples)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: voice.wav)"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "wav",
+       "mp3",
+       "m4a",
+       "aac",
+       "ogg",
+       "opus",
+       "flac",
+       "webm"
+      ],
+      "description": "Output format (default: from the output extension, else wav). wav is written natively; mp3/m4a/aac/ogg/opus/flac/webm are delegated to video.transcodeAudio and fail with a clear error if that tool is unavailable."
+     },
+     "bitDepth": {
+      "type": "integer",
+      "enum": [
+       16,
+       24,
+       32
+      ],
+      "description": "WAV sample format: 16 (default) or 24-bit PCM, 32 = float"
+     },
+     "bitrate": {
+      "type": "number",
+      "minimum": 6,
+      "description": "Bitrate in kbit/s for lossy compressed formats, e.g. 128 (passed to video.transcodeAudio; ignored for wav and flac)"
+     }
+    },
+    "required": [
+     "text"
     ],
     "type": "object"
    },
@@ -10054,6 +12001,2017 @@
    "readOnly": false
   },
   {
+   "name": "mesh.boolean",
+   "room": "mesh",
+   "description": "Combine solids exactly (constructive solid geometry): union joins them into one skin, difference cuts every later input out of the first, intersection keeps only the space they all share. The result is a clean watertight solid with new edges where the surfaces crossed. Every input must itself be a closed, consistently oriented solid — if one is not, the error names it; check with mesh.validate and fix with mesh.repair. Only positions are kept (normals are rebuilt; uv and colours are dropped). Computed by the Manifold library (WASM, fetched on first use).",
+   "inputSchema": {
+    "properties": {
+     "inputs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 2,
+      "maxItems": 64,
+      "description": "VFS paths of the solids. For difference the order matters: first − second − third …"
+     },
+     "op": {
+      "type": "string",
+      "enum": [
+       "union",
+       "difference",
+       "intersection"
+      ],
+      "default": "union",
+      "description": "The operation"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "auto",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "inputs"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.compress",
+   "room": "mesh",
+   "description": "Shrink the geometry of a model for download, writing a GLB (or .gltf). Three methods: meshopt (EXT_meshopt_compression: fast to decode, streams well, also compresses animation and morph data, and is combined here with quantization — the usual choice for web delivery), draco (KHR_draco_mesh_compression: usually the smallest triangle meshes, slower to decode, needs the Draco decoder in the viewer) and quantize (KHR_mesh_quantization alone: 16-bit positions, 8-bit normals, no decoder needed at all, roughly half the size). Any input format is accepted; a glTF keeps its materials, textures, hierarchy and animation. All three are lossy in the precision of vertex data only (set by the *Bits options); the triangle count does not change — use mesh.simplify or mesh.optimize to remove triangles too. Returns the sizes before and after, the ratio against an uncompressed GLB of the same model, and which extensions a viewer must support.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "method": {
+      "type": "string",
+      "enum": [
+       "meshopt",
+       "draco",
+       "quantize"
+      ],
+      "default": "meshopt",
+      "description": "meshopt = quantize + EXT_meshopt_compression; draco = KHR_draco_mesh_compression; quantize = KHR_mesh_quantization only"
+     },
+     "positionBits": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 16,
+      "default": 14,
+      "description": "Bits per position coordinate. 14 ≈ 1/16000 of the model size (invisible for most assets); 11–12 for small props; 16 for large scenes"
+     },
+     "normalBits": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 16,
+      "default": 8,
+      "description": "Bits per normal component (draco: default 10)"
+     },
+     "texcoordBits": {
+      "type": "integer",
+      "minimum": 6,
+      "maximum": 16,
+      "default": 12,
+      "description": "Bits per texture coordinate"
+     },
+     "colorBits": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 16,
+      "default": 8,
+      "description": "Bits per colour channel"
+     },
+     "level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10,
+      "default": 7,
+      "description": "draco: effort 0–10 (higher = smaller, slower to encode and decode)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path, .glb (default) or .gltf. Default: <input>.<method>.glb"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.convert",
+   "room": "mesh",
+   "description": "Convert a 3D file between OBJ, STL (binary or ASCII), PLY (binary or ASCII), OFF, XYZ (point list), glTF, GLB and raw Draco (.drc). The output extension picks the format. glTF ⇄ GLB keeps the whole document (materials, textures, hierarchy, animation; Draco/meshopt input is decoded). Every other pair goes through one merged mesh: node transforms are applied, positions / normals / uv / vertex colours survive where the target can store them (STL and OFF: positions only), and materials, textures, skins and animation are dropped. upAxis fixes models authored Z-up (most CAD and 3D-print files) for the Y-up glTF world, or the reverse. To make a file smaller for the web use mesh.compress or mesh.optimize instead.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     },
+     "upAxis": {
+      "type": "string",
+      "enum": [
+       "keep",
+       "z-to-y",
+       "y-to-z"
+      ],
+      "default": "keep",
+      "description": "z-to-y: the file is Z-up, rotate it to Y-up (STL/OBJ from CAD → glTF). y-to-z: the reverse (glTF → 3D printing)"
+     },
+     "scale": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1,
+      "description": "Uniform scale to apply, e.g. 0.001 for millimetres → metres (glTF is in metres)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.decompress",
+   "room": "mesh",
+   "description": "Undo transport compression so that any tool or older viewer can read the model: decodes Draco (KHR_draco_mesh_compression) and meshopt (EXT_meshopt_compression) data and writes a plain GLB / .gltf with ordinary buffers. With dequantize=true, quantized attributes (KHR_mesh_quantization) are also stored as floats again so the file needs no extensions at all. Nothing lost during compression comes back: values keep the precision they were quantized to. Materials, textures, hierarchy and animation pass through.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a .glb or .gltf (compressed or not), or a raw .drc Draco stream"
+     },
+     "dequantize": {
+      "type": "boolean",
+      "default": true,
+      "description": "Also convert quantized vertex attributes back to 32-bit floats (removes the KHR_mesh_quantization requirement)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path, .glb (default) or .gltf. Default: <input>.plain.glb"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.extrude",
+   "room": "mesh",
+   "description": "Make a solid by pushing a flat outline through space. The outline lies in the XY plane and is extruded along +Z by height; it can come from a point list, SVG path data, an .svg file (its filled shapes) or an image (its silhouette: the alpha channel, or dark pixels on a light background). Loops inside loops become holes (even-odd rule), so letters, gears, brackets and logos work. twist turns the top relative to the bottom, scaleTop tapers it. width rescales the outline to that size along X (handy for SVG and images, whose units are pixels). The result is always a watertight solid. For lathe shapes use mesh.revolve; for text use mesh.text.",
+   "inputSchema": {
+    "properties": {
+     "points": {
+      "type": [
+       "string",
+       "array"
+      ],
+      "description": "Outline as \"x,y x,y x,y …\" (at least 3 points; it closes itself). \";\" starts another loop: a loop inside another is a hole. Also accepts [[x,y],…]"
+     },
+     "path": {
+      "type": "string",
+      "description": "Outline as SVG path data, e.g. \"M0 0 L2 0 L2 1 Q1 2 0 1 Z\" (curves are flattened; y points up here, unlike in an SVG file)"
+     },
+     "curveSegments": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 128,
+      "default": 16,
+      "description": "Straight pieces per curve when flattening path / SVG curves"
+     },
+     "input": {
+      "type": "string",
+      "description": "VFS path of an .svg file or an image (png, jpg, webp …) to take the outline from"
+     },
+     "height": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1,
+      "description": "Extrusion length along Z"
+     },
+     "width": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Rescale the outline so it is this wide along X (keeps proportions). Default: use its own units"
+     },
+     "twist": {
+      "type": "number",
+      "default": 0,
+      "description": "Degrees the top is rotated relative to the bottom"
+     },
+     "scaleTop": {
+      "type": "number",
+      "minimum": 0,
+      "default": 1,
+      "description": "Scale of the top outline (0 = come to a point, 1 = straight walls)"
+     },
+     "divisions": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 512,
+      "description": "Extra slices along the height (default: enough for the twist, else 0)"
+     },
+     "center": {
+      "type": "boolean",
+      "default": false,
+      "description": "true: centre the solid on the origin (in X, Y and Z). false: keep the outline where it is, base at z = 0"
+     },
+     "fillRule": {
+      "type": "string",
+      "enum": [
+       "EvenOdd",
+       "NonZero",
+       "Positive",
+       "Negative"
+      ],
+      "default": "EvenOdd",
+      "description": "How overlapping loops decide inside vs outside. EvenOdd makes nested loops holes regardless of direction"
+     },
+     "simplify": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Remove outline points closer than this to a straight line, in outline units before width scaling (default: 0.4 for traced images, else 0)"
+     },
+     "threshold": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.5,
+      "description": "image: coverage level that counts as inside"
+     },
+     "invert": {
+      "type": "boolean",
+      "default": false,
+      "description": "image: extrude the light / transparent part instead"
+     },
+     "maxSide": {
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 2048,
+      "default": 512,
+      "description": "image: downscale so its longer side is at most this before tracing"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "auto",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.heightmap",
+   "room": "mesh",
+   "description": "Turn an image into terrain or a relief: each pixel becomes a height, bright = high (or use the alpha channel). The surface spans width along X and the matching depth along Z, with heights from 0 to height along Y. base > 0 adds walls and a flat bottom that far below the lowest point, making a watertight solid ready for printing (a lithophane or relief plate); base = 0 leaves an open sheet (terrain for rendering). The image is reduced to at most maxSide pixels on its longer edge — the triangle count is about 2 × width × height in pixels.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the image (png, jpg, webp, …); 16-bit sources are read as 8-bit"
+     },
+     "width": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 10,
+      "description": "Size along X in model units (Z follows the image aspect ratio)"
+     },
+     "height": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1,
+      "description": "Height of the brightest pixel above the darkest"
+     },
+     "base": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0,
+      "description": "Thickness of solid material under the lowest point. 0 = open surface, no walls"
+     },
+     "maxSide": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 1024,
+      "default": 256,
+      "description": "Longest image side in samples after downscaling"
+     },
+     "channel": {
+      "type": "string",
+      "enum": [
+       "luma",
+       "alpha",
+       "red",
+       "green",
+       "blue"
+      ],
+      "default": "luma",
+      "description": "Which channel is the height"
+     },
+     "invert": {
+      "type": "boolean",
+      "default": false,
+      "description": "Dark = high (lithophanes: thick where the picture is dark)"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "smooth",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.hull",
+   "room": "mesh",
+   "description": "Compute the convex hull: the tightest convex solid containing every vertex of the input(s), like shrink-wrap pulled taut. Useful as a collision proxy, to close a rough scan into a solid, to measure the convex volume, or to bridge several parts. Accepts meshes and point clouds; the result is always a watertight triangle mesh with few faces.",
+   "inputSchema": {
+    "properties": {
+     "inputs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 64,
+      "description": "VFS paths; the hull wraps all of them together"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "flat",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "inputs"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.implicit",
+   "room": "mesh",
+   "description": "Turn a formula into a surface: the mesh is where f(x, y, z) = 0, with f negative inside (a signed distance field works best). This is the modelling tool for organic and lattice shapes that are awkward as polygons: blends, shells, gyroids, twisted or repeated parts. The expression language is fixed and safe (no code is executed): variables x y z r; constants pi tau e; operators + - * / % ^ and < > <= >= == != (1 or 0); maths sin cos tan asin acos atan sinh cosh tanh sqrt abs exp log log2 floor ceil round sign fract atan2 pow mod min max length clamp mix step smoothstep; solids (signed distance, centred, negative inside) sphere(r) ellipsoid(rx,ry,rz) box(sx[,sy,sz]) roundbox(sx,sy,sz,r) torus(R,r) cylinder(r,h) capsule(r,h) cone(r,h) octahedron(s) plane(nx,ny,nz,d) gyroid(period[,thickness]) schwarz(period[,thickness]); combine union(a,b,…) intersect(a,b,…) subtract(a,b,…) blend(a,b,k) carve(a,b,k) shell(a,thickness) offset(a,d); place move(a,dx,dy,dz) scale(a,s) rotx|roty|rotz(a,degrees) twist(a,degreesPerUnit) repeat(a,px[,py,pz]) mirror(a). The field is sampled on a grid of resolution cells along the longest side of bounds and meshed with marching tetrahedra, so details smaller than one cell are lost and the triangle count grows with resolution² — follow with mesh.simplify if needed. If the shape is cut by the bounds the result has open borders (reported as openEdges); enlarge bounds.",
+   "inputSchema": {
+    "properties": {
+     "expression": {
+      "type": "string",
+      "description": "Formula in x, y, z. Examples: \"sphere(1)\", \"blend(sphere(0.6), move(box(1.6, 0.3, 0.3), 0, 0.4, 0), 0.2)\", \"intersect(box(2), gyroid(0.7, 0.4))\", \"x^2 + y^2 + z^2 - 1\""
+     },
+     "bounds": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 1,
+      "maxItems": 6,
+      "description": "Region to sample: one number s = cube from −s/2 to s/2; three = box sizes centred on the origin; six = minX, minY, minZ, maxX, maxY, maxZ. Default 2.5"
+     },
+     "resolution": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 256,
+      "default": 64,
+      "description": "Grid cells along the longest side. 64 is quick; 128–200 for fine detail (time and triangles rise steeply)"
+     },
+     "level": {
+      "type": "number",
+      "default": 0,
+      "description": "Iso-value: mesh f = level instead of f = 0 (positive grows a distance field outward)"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "smooth",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "expression"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.info",
+   "room": "mesh",
+   "description": "Describe a 3D file without changing it: format, vertex and triangle counts, bounding box, which attributes it carries (normals, uv, colours), surface area, and for glTF/GLB the scene structure (nodes, meshes, materials, textures, animations, skins), the extensions it uses and which compression it arrived with (draco, meshopt, quantization). Start here to learn what a model is before converting or optimising it. For topology problems (holes, non-manifold edges) use mesh.validate.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": true
+  },
+  {
+   "name": "mesh.lod",
+   "room": "mesh",
+   "description": "Build a chain of levels of detail from one model: the full mesh and progressively simpler versions, each written as its own meshopt-compressed GLB, so a viewer can show a light version first or far away and the full one up close. ratios lists the fraction of triangles per level (first = most detailed). With tileset=true it also writes a 3D Tiles 1.1 tileset.json that references the levels as nested tiles with REPLACE refinement, coarsest at the root and each finer level as its child, with geometric errors taken from the measured simplification error — the streaming layout used by Cesium and other 3D Tiles viewers (the tileset is written to spec but has not been checked in a 3D Tiles viewer here). The levels come from the merged geometry: materials and textures are not carried.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "ratios": {
+      "type": "array",
+      "items": {
+       "type": "number",
+       "exclusiveMinimum": 0,
+       "maximum": 1
+      },
+      "minItems": 2,
+      "maxItems": 8,
+      "description": "Fraction of triangles kept at each level, most detailed first. Default 1, 0.5, 0.25, 0.1"
+     },
+     "error": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.05,
+      "description": "Largest deviation allowed when simplifying, as a fraction of the model size"
+     },
+     "compress": {
+      "type": "boolean",
+      "default": true,
+      "description": "meshopt-compress and quantize each level (false = plain GLB)"
+     },
+     "tileset": {
+      "type": "boolean",
+      "default": false,
+      "description": "Also write <prefix>.tileset.json (3D Tiles 1.1)"
+     },
+     "prefix": {
+      "type": "string",
+      "description": "Output name prefix (default: <input stem>) → <prefix>.lod0.glb, <prefix>.lod1.glb, …"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.measure",
+   "room": "mesh",
+   "description": "Measure a mesh: bounding box and its size, surface area, enclosed volume, centre of mass (uniform density), surface centroid and, with density, the mass. Lengths are in the units of the file (STL has none — commonly millimetres; glTF is metres); set unitScale to convert, e.g. 0.001 to report an mm model in metres. Volume and centre of mass are only meaningful for a watertight mesh: the result says whether it is, and gives the volume anyway with a warning if not.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "unitScale": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1,
+      "description": "Multiply all lengths by this before measuring (areas scale by its square, volumes by its cube)"
+     },
+     "density": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Mass per unit volume in the scaled units (e.g. 1240 kg/m³ for PLA with lengths in metres, or 0.00124 g/mm³) → adds mass"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": true
+  },
+  {
+   "name": "mesh.merge",
+   "room": "mesh",
+   "description": "Put several models into one file as they are, without cutting anything: the triangles are simply concatenated (overlapping parts stay overlapping, so the result of two intersecting solids is not a clean solid — use mesh.boolean op=union for that). An attribute (normals, uv, colours) is kept only if every input has it. offset shifts each successive input by that vector, which lines parts up in a row for a quick overview.",
+   "inputSchema": {
+    "properties": {
+     "inputs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 2,
+      "maxItems": 200,
+      "description": "VFS paths of the models, in order"
+     },
+     "offset": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 1,
+      "maxItems": 3,
+      "description": "[x, y, z] added once per input (2nd input shifted once, 3rd twice, …). Default: no shift"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "inputs"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.normals",
+   "room": "mesh",
+   "description": "Compute, replace, flip or remove vertex normals (they control shading, not shape). mode=smooth averages across all triangles meeting at a point (round objects); flat gives every triangle its own normal, i.e. faceted, and unshares vertices; auto is smooth except across edges sharper than creaseAngle, which stay crisp (best default for mechanical parts); remove strips them (smallest file; viewers then shade flat). flip=true reverses the facing of every triangle and its normal — the fix for a model that renders inside-out.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "remove",
+       "keep"
+      ],
+      "default": "auto",
+      "description": "How to build normals; keep = leave them (use with flip)"
+     },
+     "creaseAngle": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 180,
+      "default": 40,
+      "description": "auto: edges whose faces differ by more than this many degrees stay sharp"
+     },
+     "flip": {
+      "type": "boolean",
+      "default": false,
+      "description": "Reverse triangle winding and normals (turn the surface inside out)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.optimize",
+   "room": "mesh",
+   "description": "One call to make a model web-ready, the way gltfpack or gltf-transform would: (1) weld identical vertices, (2) optionally simplify to a fraction of the triangles, (3) reorder triangles and vertices for the GPU vertex cache and for compression, (4) quantize vertex data, (5) compress with meshopt (default), draco, or not at all, and (6) re-encode PNG / JPEG textures as WebP and optionally cap their size. Materials, hierarchy and animation are preserved (simplify skips primitives with morph targets; draco skips those too). Writes a GLB. Returns the size and counts at each stage and the glTF extensions a viewer needs. Use mesh.compress when you only want the compression step, mesh.lod for a chain of detail levels.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "simplify": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "default": 1,
+      "description": "Fraction of triangles to keep (1 = keep all). 0.5 halves the count"
+     },
+     "error": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.01,
+      "description": "simplify: largest allowed deviation as a fraction of each mesh's size"
+     },
+     "lockBorder": {
+      "type": "boolean",
+      "default": false,
+      "description": "simplify: keep open borders intact"
+     },
+     "compression": {
+      "type": "string",
+      "enum": [
+       "meshopt",
+       "draco",
+       "none"
+      ],
+      "default": "meshopt",
+      "description": "Geometry codec. none = quantization only (no decoder needed)"
+     },
+     "quantize": {
+      "type": "boolean",
+      "default": true,
+      "description": "meshopt / none: store positions as 16-bit, normals as 8-bit etc. (KHR_mesh_quantization). Draco always quantizes by itself"
+     },
+     "positionBits": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 16,
+      "default": 14,
+      "description": "Bits per position coordinate. 14 ≈ 1/16000 of the model size (invisible for most assets); 11–12 for small props; 16 for large scenes"
+     },
+     "normalBits": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 16,
+      "default": 8,
+      "description": "Bits per normal component (draco: default 10)"
+     },
+     "texcoordBits": {
+      "type": "integer",
+      "minimum": 6,
+      "maximum": 16,
+      "default": 12,
+      "description": "Bits per texture coordinate"
+     },
+     "colorBits": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 16,
+      "default": 8,
+      "description": "Bits per colour channel"
+     },
+     "textures": {
+      "type": "string",
+      "enum": [
+       "webp",
+       "keep"
+      ],
+      "default": "webp",
+      "description": "webp = re-encode PNG/JPEG textures as WebP when smaller (EXT_texture_webp; needs a browser that can encode WebP)"
+     },
+     "textureQuality": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 1,
+      "default": 0.85,
+      "description": "WebP quality"
+     },
+     "textureMaxSize": {
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 8192,
+      "description": "Downscale textures whose longer side exceeds this many pixels"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path, .glb (default) or .gltf. Default: <input>.web.glb"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.primitive",
+   "room": "mesh",
+   "description": "Create a basic solid or surface centred on the origin, Y up: box, sphere, icosphere, cylinder, cone, torus, plane, disc, capsule, torusknot, tetrahedron, octahedron, icosahedron, dodecahedron. Closed shapes are watertight. size (box / plane) is [x, y, z]; radius and height apply to round shapes (cone narrows to radiusTop, default 0; cylinder may taper too); torus and torusknot use radius for the ring and tube for its thickness; torusknot winds p times around the axis and q times through the hole. segments sets how round it is. Building blocks for mesh.boolean, mesh.merge and tests of other tools.",
+   "inputSchema": {
+    "properties": {
+     "shape": {
+      "type": "string",
+      "enum": [
+       "box",
+       "sphere",
+       "icosphere",
+       "cylinder",
+       "cone",
+       "torus",
+       "plane",
+       "disc",
+       "capsule",
+       "torusknot",
+       "tetrahedron",
+       "octahedron",
+       "icosahedron",
+       "dodecahedron"
+      ],
+      "default": "box",
+      "description": "Which primitive"
+     },
+     "size": {
+      "type": "array",
+      "items": {
+       "type": "number",
+       "exclusiveMinimum": 0
+      },
+      "minItems": 1,
+      "maxItems": 3,
+      "description": "box: [x, y, z] edge lengths (one number = cube). plane: [x, z]. Default [1, 1, 1]"
+     },
+     "radius": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 0.5,
+      "description": "Radius of round shapes; circumscribed radius of the platonic solids"
+     },
+     "radiusTop": {
+      "type": "number",
+      "minimum": 0,
+      "description": "cylinder / cone: radius at the top (cone default 0, cylinder default = radius)"
+     },
+     "height": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1,
+      "description": "cylinder, cone: height. capsule: total height including both caps"
+     },
+     "tube": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "torus / torusknot: radius of the tube (default 0.35 × radius, torusknot 0.2 × radius)"
+     },
+     "segments": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 512,
+      "default": 48,
+      "description": "Divisions around the axis (roundness)"
+     },
+     "rings": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 512,
+      "description": "Divisions along the other direction (default segments ÷ 2)"
+     },
+     "subdivisions": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 64,
+      "description": "icosphere: refinement level 0–7 (default 3 → 1280 triangles). box / plane: cells per side (default 1)"
+     },
+     "p": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 2,
+      "description": "torusknot: turns around the axis"
+     },
+     "q": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 3,
+      "description": "torusknot: turns through the hole"
+     },
+     "capped": {
+      "type": "boolean",
+      "default": true,
+      "description": "cylinder / cone: close the ends"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "auto",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.render",
+   "room": "mesh",
+   "description": "Render a picture of a model to PNG so you (or a vision model) can look at it. view picks a standard camera (iso, front, back, right, left, top, bottom) or \"sheet\" for a 2×2 contact sheet with front, right, top and iso views — the quickest way to understand an unknown shape; azimuth / elevation set a custom orbit angle instead. The camera always frames the whole model. wireframe draws the triangle edges, which shows mesh density and the effect of simplify / subdivide. shading=auto uses the file's normals if it has them and facets otherwise. Rendering uses WebGL2 when available and an equivalent built-in software rasteriser otherwise (backend reports which). Materials and textures are not drawn: the model is shown in one colour, or its vertex colours.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of the PNG (default: <input>.render.png). jpg and webp also work"
+     },
+     "width": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 4096,
+      "default": 1024,
+      "description": "Image width in pixels"
+     },
+     "height": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 4096,
+      "default": 768,
+      "description": "Image height in pixels"
+     },
+     "view": {
+      "type": "string",
+      "enum": [
+       "iso",
+       "front",
+       "back",
+       "right",
+       "left",
+       "top",
+       "bottom",
+       "sheet"
+      ],
+      "default": "iso",
+      "description": "Camera preset; sheet = four views in one image"
+     },
+     "azimuth": {
+      "type": "number",
+      "description": "Custom camera: degrees around the vertical axis (0 = from +Z looking at the front, 90 = from +X). Overrides view"
+     },
+     "elevation": {
+      "type": "number",
+      "minimum": -90,
+      "maximum": 90,
+      "description": "Custom camera: degrees above the horizon"
+     },
+     "zoom": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 50,
+      "default": 1,
+      "description": "1 = model fills the frame; 2 = twice as close"
+     },
+     "projection": {
+      "type": "string",
+      "enum": [
+       "perspective",
+       "orthographic"
+      ],
+      "default": "perspective",
+      "description": "orthographic = no foreshortening (technical views)"
+     },
+     "shading": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat"
+      ],
+      "default": "auto",
+      "description": "auto = file normals if present, else faceted"
+     },
+     "wireframe": {
+      "type": "boolean",
+      "default": false,
+      "description": "Draw triangle edges over the surface"
+     },
+     "theme": {
+      "type": "string",
+      "enum": [
+       "phosphor",
+       "clay",
+       "dark",
+       "blueprint"
+      ],
+      "default": "phosphor",
+      "description": "Colour scheme"
+     },
+     "color": {
+      "type": "string",
+      "description": "Surface colour as #rrggbb (default: from the theme)"
+     },
+     "background": {
+      "type": "string",
+      "description": "#rrggbb, or \"transparent\" (PNG / WebP). Default: from the theme"
+     },
+     "vertexColors": {
+      "type": "boolean",
+      "default": true,
+      "description": "Use the model's vertex colours when it has them"
+     },
+     "pointSize": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 32,
+      "default": 2,
+      "description": "Point clouds: size of each point in pixels"
+     },
+     "backend": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "webgl",
+       "software"
+      ],
+      "default": "auto",
+      "description": "auto = WebGL2, falling back to the software rasteriser"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.repair",
+   "room": "mesh",
+   "description": "Fix the common defects of a triangle mesh, in this order: weld coincident vertices (within tolerance), drop degenerate, zero-area and duplicate triangles, remove small disconnected pieces (minComponentTriangles), make the winding consistent and outward-facing, and optionally close holes with triangle fans. Returns the topology before and after so you can see what changed, and whether the result is watertight. It does not resolve self-intersections or non-manifold edges. Normals are recomputed if the input had them; uv and vertex colours are kept unless weld needs to merge across them (attributes=false).",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     },
+     "weld": {
+      "type": "boolean",
+      "default": true,
+      "description": "Merge vertices at the same position (STL files always need this)"
+     },
+     "tolerance": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0,
+      "description": "Weld distance in model units. 0 = exact match. A small value (e.g. 1e-4 × model size) closes cracks between nearly-touching borders"
+     },
+     "attributes": {
+      "type": "boolean",
+      "default": false,
+      "description": "true: only merge vertices whose uv / colour also match (keeps texture seams and those attributes). false: merge by position alone and drop uv and colours"
+     },
+     "removeDegenerate": {
+      "type": "boolean",
+      "default": true,
+      "description": "Remove degenerate, zero-area and duplicate triangles"
+     },
+     "minComponentTriangles": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Delete disconnected pieces with fewer triangles than this (0 = keep all); removes scan debris"
+     },
+     "fixWinding": {
+      "type": "boolean",
+      "default": true,
+      "description": "Make neighbouring triangles agree, then turn each closed piece outward"
+     },
+     "fillHoles": {
+      "type": "boolean",
+      "default": false,
+      "description": "Close every boundary loop with a fan of triangles around its centre (good for small or flat holes; large curved openings get a flat-ish cap)"
+     },
+     "maxHoleEdges": {
+      "type": "integer",
+      "minimum": 3,
+      "default": 100000,
+      "description": "fillHoles: leave loops with more edges than this open"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.revolve",
+   "room": "mesh",
+   "description": "Make a solid of revolution (lathe): a 2D profile is spun around the vertical Y axis. The profile is drawn in a half-plane where x is the distance from the axis (x ≥ 0) and y is the height — the cross-section of a vase, wheel, knob, bowl or bottle. Points on the axis (x = 0) close the solid there; a profile that stays away from the axis makes a ring. degrees under 360 makes a wedge with flat end caps. The result is watertight.",
+   "inputSchema": {
+    "properties": {
+     "points": {
+      "type": [
+       "string",
+       "array"
+      ],
+      "description": "Outline as \"x,y x,y x,y …\" (at least 3 points; it closes itself). \";\" starts another loop: a loop inside another is a hole. Also accepts [[x,y],…]"
+     },
+     "path": {
+      "type": "string",
+      "description": "Outline as SVG path data, e.g. \"M0 0 L2 0 L2 1 Q1 2 0 1 Z\" (curves are flattened; y points up here, unlike in an SVG file)"
+     },
+     "curveSegments": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 128,
+      "default": 16,
+      "description": "Straight pieces per curve when flattening path / SVG curves"
+     },
+     "segments": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 512,
+      "default": 64,
+      "description": "Steps around the full circle"
+     },
+     "degrees": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 360,
+      "default": 360,
+      "description": "Sweep angle"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "auto",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.sample",
+   "room": "mesh",
+   "description": "Scatter points evenly over the surface of a mesh (probability proportional to triangle area) and write them as a point cloud with the surface normal at each point, plus colour if the mesh has vertex colours. Deterministic for a given seed. Use it to make a point cloud from a model, to feed point-based tools, or to compare two shapes by their samples. Output defaults to PLY; xyz, glb and drc also store points.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5000000,
+      "default": 10000,
+      "description": "Number of points"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Random seed"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.section",
+   "room": "mesh",
+   "description": "Cut a mesh with a plane and return the cross-section as an SVG drawing plus its measurements: number of closed outlines, total perimeter and enclosed area (holes subtracted). The plane is perpendicular to axis and placed at `at` (a coordinate in model units) or at `fraction` of the way through the bounding box; count > 1 writes that many evenly spaced slices as separate SVG files (a slice stack, e.g. for checking wall thickness or making contours). Open outlines mean the mesh is not watertight where the plane crosses it. The SVG is in model units, y up, with a 2D view box fitted to the cut.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "axis": {
+      "type": "string",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "default": "y",
+      "description": "Normal of the cutting plane (y = horizontal slice)"
+     },
+     "at": {
+      "type": "number",
+      "description": "Position of the plane along the axis, in model units"
+     },
+     "fraction": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Position as a fraction of the bounding box along the axis (default 0.5 = the middle) when `at` is not given"
+     },
+     "count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 1,
+      "description": "Number of evenly spaced slices across the model (ignores at / fraction when > 1)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of the SVG (default: <input>.section.svg; with count > 1: <stem>.section-1.svg, …)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.simplify",
+   "room": "mesh",
+   "description": "Reduce the triangle count while keeping the shape (edge-collapse decimation with a quadric error metric, from meshoptimizer). Give ratio (fraction of triangles to keep) or triangles (target count). error caps how far the surface may drift, as a fraction of the model size (0.01 = 1 %): the simplifier stops early when it cannot go lower within that budget, so the result may have more triangles than asked — raise error to force it. lockBorder keeps open edges untouched (needed when tiles must still fit together). aggressive ignores topology and can merge separate parts (use for distant LODs). Normals, uv and colours are kept. Returns the count achieved and the actual error in model units.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "ratio": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "description": "Fraction of triangles to keep, e.g. 0.25 (default 0.5 if neither ratio nor triangles is given)"
+     },
+     "triangles": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Target triangle count (alternative to ratio)"
+     },
+     "error": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.01,
+      "description": "Largest allowed deviation as a fraction of the model extent. 1 = no limit"
+     },
+     "lockBorder": {
+      "type": "boolean",
+      "default": false,
+      "description": "Do not move or remove vertices on open borders"
+     },
+     "aggressive": {
+      "type": "boolean",
+      "default": false,
+      "description": "Topology-free simplification: reaches very low counts, may close holes and merge parts"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.smooth",
+   "room": "mesh",
+   "description": "Relax the surface to remove noise and stair-steps (scans, marching-cubes output, heightmaps) without changing the triangle count. method=taubin alternates a shrinking and an inflating pass so the model keeps its size; method=laplacian is stronger but shrinks the model a little every pass. strength (0–1) is how far each vertex moves toward the average of its neighbours per pass. Open borders stay where they are unless pinBoundary=false. Returns how far vertices moved and the volume change.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "iterations": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "default": 10,
+      "description": "Passes"
+     },
+     "strength": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "default": 0.5,
+      "description": "Step per pass (λ)"
+     },
+     "method": {
+      "type": "string",
+      "enum": [
+       "taubin",
+       "laplacian"
+      ],
+      "default": "taubin",
+      "description": "taubin = volume-preserving; laplacian = plain averaging (shrinks)"
+     },
+     "pinBoundary": {
+      "type": "boolean",
+      "default": true,
+      "description": "Keep vertices on open borders fixed"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "auto",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.split",
+   "room": "mesh",
+   "description": "Separate a mesh into its connected pieces and write each as its own file, largest first (pieces are found through shared vertex positions). Use it to pull one part out of an assembly, to drop scan debris, or to inspect what a file is made of. At most `limit` files are written; pieces smaller than minTriangles are counted but skipped. Returns the triangle count and bounding box of every piece written.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 20,
+      "description": "Maximum number of files to write (largest pieces first)"
+     },
+     "minTriangles": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "Skip pieces with fewer triangles"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     },
+     "prefix": {
+      "type": "string",
+      "description": "Output name prefix (default: <input stem>.part) → prefix-1.ext, prefix-2.ext, …"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.subdivide",
+   "room": "mesh",
+   "description": "Add triangles by splitting each one into four, iterations times (so the count multiplies by 4 each pass). mode=midpoint keeps the shape exactly and just adds resolution (do this before displacing, smoothing or bending a coarse model); mode=loop also moves the vertices by Loop's subdivision rules, rounding the model toward a smooth limit surface (a cube becomes a pebble) — it welds seams first, so uv and colours are dropped in that mode. Refuses to exceed 8 million triangles.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "iterations": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8,
+      "default": 1,
+      "description": "Passes; each multiplies the triangle count by 4"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "midpoint",
+       "loop"
+      ],
+      "default": "midpoint",
+      "description": "midpoint = same shape, more triangles; loop = smooth rounding"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "auto",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.text",
+   "room": "mesh",
+   "description": "Make solid 3D lettering: the text is drawn with a browser font, traced, and extruded along +Z (letters read left to right along X, upright along Y, counters such as the hole in \"o\" stay open). size is the font size in model units (roughly the height of a capital plus descender room), depth the thickness. Fonts are whatever the browser has: a generic family (sans-serif, serif, monospace) always works; a named font only if installed. Outlines are traced from a bitmap at detail pixels per em, so curves are polylines — raise detail for large lettering. Use \\n for line breaks.",
+   "inputSchema": {
+    "properties": {
+     "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400,
+      "description": "The text (any script the font covers)"
+     },
+     "size": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1,
+      "description": "Font size in model units"
+     },
+     "depth": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 0.2,
+      "description": "Extrusion thickness along Z"
+     },
+     "font": {
+      "type": "string",
+      "default": "sans-serif",
+      "description": "CSS font family, e.g. sans-serif, serif, monospace, Georgia"
+     },
+     "bold": {
+      "type": "boolean",
+      "default": true,
+      "description": "Bold weight (sturdier for printing)"
+     },
+     "italic": {
+      "type": "boolean",
+      "default": false,
+      "description": "Italic style"
+     },
+     "detail": {
+      "type": "integer",
+      "minimum": 32,
+      "maximum": 512,
+      "default": 160,
+      "description": "Tracing resolution in pixels per em"
+     },
+     "center": {
+      "type": "boolean",
+      "default": true,
+      "description": "Centre the lettering on the origin"
+     },
+     "normals": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat",
+       "none"
+      ],
+      "default": "auto",
+      "description": "Normals to store: auto = smooth, but hard across edges sharper than 40°; smooth; flat (faceted); none (smallest file, viewers shade it faceted)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.transform",
+   "room": "mesh",
+   "description": "Move, rotate, scale, mirror or re-orient a model and bake the result into its vertices. Steps run in this fixed order: upAxis conversion, center / ground, fit, scale, rotate (degrees about X, then Y, then Z), translate, and finally matrix if given. center moves the bounding-box centre to the origin; ground rests the model on the plane y = 0; fit scales uniformly so the longest side equals the given length. Mirroring keeps faces pointing outward. Works on the merged geometry of the file (for glTF, materials and animation are not carried — see mesh.convert).",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     },
+     "translate": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 1,
+      "maxItems": 3,
+      "description": "[x, y, z] offset, applied last"
+     },
+     "rotate": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 1,
+      "maxItems": 3,
+      "description": "[x, y, z] rotation in degrees about each axis, applied X then Y then Z"
+     },
+     "scale": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 1,
+      "maxItems": 3,
+      "description": "Uniform factor (one number) or [x, y, z] factors"
+     },
+     "mirror": {
+      "type": "string",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Mirror across the plane perpendicular to this axis"
+     },
+     "center": {
+      "type": "boolean",
+      "default": false,
+      "description": "Move the centre of the bounding box to the origin"
+     },
+     "ground": {
+      "type": "boolean",
+      "default": false,
+      "description": "Lift or lower the model so its lowest point is at y = 0"
+     },
+     "fit": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Scale uniformly so the longest bounding-box side has this length"
+     },
+     "upAxis": {
+      "type": "string",
+      "enum": [
+       "keep",
+       "z-to-y",
+       "y-to-z"
+      ],
+      "default": "keep",
+      "description": "z-to-y: the model was authored Z-up, turn it Y-up. y-to-z: the reverse"
+     },
+     "matrix": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 16,
+      "maxItems": 16,
+      "description": "4×4 matrix, 16 numbers in column-major order (glTF style), applied after everything else"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.validate",
+   "room": "mesh",
+   "description": "Check the topology of a triangle mesh and say whether it is a proper solid. Reports open (boundary) edges and the number of holes, non-manifold edges (shared by more than two triangles), edges whose two triangles disagree on orientation, degenerate / zero-area / duplicate triangles, unused vertices, connected pieces, Euler characteristic and genus, plus the verdicts closed, manifold, orientable, watertight and outwardFacing. Use it before 3D printing, before mesh.boolean, or when a volume looks wrong. issues lists each problem with the mesh.repair option that fixes it. Vertices at the same position are treated as one, so files that split vertices along seams (glTF, OBJ with normals) are judged fairly.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "tolerance": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0,
+      "description": "Distance under which two vertices count as the same point, in model units. 0 = exact coordinates only"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": true
+  },
+  {
+   "name": "mesh.weld",
+   "room": "mesh",
+   "description": "Merge vertices that sit at the same place so triangles share them: this is what turns the \"triangle soup\" of an STL or an unindexed export into a connected surface, shrinks files, and is required before smoothing, subdividing or simplifying properly. tolerance widens \"same place\" to close hairline cracks. With attributes=true vertices are only merged when their normal, uv and colour also match (texture seams and hard edges survive); with attributes=false they merge by position alone and those attributes are dropped. Triangles that collapse are removed.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+     },
+     "tolerance": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0,
+      "description": "Distance under which two vertices count as the same point, in model units. 0 = exact coordinates only"
+     },
+     "attributes": {
+      "type": "boolean",
+      "default": true,
+      "description": "true = keep normals/uv/colours and respect seams; false = position only (maximal merging)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
    "name": "model.cache",
    "room": "mind",
    "description": "What model files this browser has cached and how much room is left: per Hugging Face repo the catalogue id, number of files, bytes and which quantisations are present; the total; and the origin's storage usage and quota from navigator.storage.estimate() (usage includes the VFS files as well), plus whether the storage is persistent or may be evicted under disk pressure. The cache is the Cache API bucket \"transformers-cache\" of this origin: it survives reloads and browser restarts, is private to this site and browser profile, and is cleared by \"clear site data\". Use it before a large model.download, or to decide what to model.remove.",
@@ -10650,33 +14608,63 @@
   {
    "name": "pdf.fromMarkdown",
    "room": "pdf",
-   "description": "Typeset Markdown as a paginated PDF: headings, wrapped paragraphs with bold/italic/inline code/links, bullet, numbered and task lists (nested), fenced code blocks, block quotes, rules, tables with wrapped cells, and images referenced by VFS path. Uses the built-in PDF fonts, which only cover WinAnsi (Western European Latin): other characters are transliterated where possible, otherwise written as \"?\" and counted in the result (unencodable). No HTML, footnotes or maths. Returns the PDF and its page count.",
+   "description": "Typeset Markdown as a finished, paginated PDF with embedded Unicode fonts (Latin, Greek, Cyrillic, arrows, maths signs and box drawing; subsetted, so text stays selectable and searchable). Full GitHub-flavoured Markdown: headings, nested bullet / numbered / task lists, tables with column alignment whose header row repeats after a page break, nested block quotes, GitHub alerts (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]), fenced code with syntax highlighting, inline code, bold / italic / strikethrough, clickable links (internal #heading links jump inside the PDF), images from the VFS or data: URIs (a lone image becomes a centred figure, its \"title\" the caption), footnotes ([^1], collected as linked notes at the end), horizontal rules, inline HTML (br, sub, sup, kbd, mark, u, small, a, img) and LaTeX maths ($…$ inline, $$…$$ display, typeset by MathJax as vector outlines). Document features: YAML front matter (title, subtitle, author, date, subject, keywords, lang, and any option below) feeds a title block or cover page and the PDF metadata; toc=true (or a [TOC] line) inserts a table of contents with page numbers and links; headings become PDF bookmarks; numbered=true numbers the sections; header / footer templates; \"\\pagebreak\" or \"<!-- pagebreak -->\" on its own line starts a new page. Typography: five themes, widow and orphan control, headings kept with the text that follows. Characters outside the embedded fonts (emoji, CJK) are written as \"?\" and listed in the result (unencodableChars). Not supported: Mermaid diagrams (shown as code), block-level HTML layout (flattened to its text and images), per-page footnotes. Returns {output, pages, theme, headings, outlineItems, links, footnotes, images, blocks, warning?}.",
    "inputSchema": {
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a Markdown file (or give text)"
+      "description": "VFS path of a Markdown file (or give text). Relative image paths are looked up in the VFS, also next to this file"
      },
      "text": {
       "type": "string",
       "description": "Inline Markdown (alternative to input)"
      },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write (default: <input>.pdf or document.pdf)"
+     },
+     "theme": {
+      "type": "string",
+      "enum": [
+       "report",
+       "article",
+       "github",
+       "compact",
+       "terminal"
+      ],
+      "description": "Look of the document. report (default) = clean sans-serif with blue accents; article = serif, justified, booktabs tables, centred title; github = like a rendered README; compact = small type and tight margins for dense reference sheets; terminal = monospaced throughout"
+     },
      "font": {
       "type": "string",
       "enum": [
+       "sans",
+       "serif",
+       "mono",
        "helvetica",
        "times",
        "courier"
       ],
-      "default": "helvetica",
-      "description": "Body font family"
+      "description": "Body font family, overriding the theme: sans = Source Sans 3, serif = Source Serif 4, mono = JetBrains Mono (helvetica / times / courier are accepted as aliases). Code is always JetBrains Mono"
      },
      "fontSize": {
       "type": "number",
-      "default": 11,
       "minimum": 5,
       "maximum": 40,
-      "description": "Body font size in points"
+      "description": "Body font size in points (default: from the theme, 9–11)"
+     },
+     "lineHeight": {
+      "type": "number",
+      "minimum": 0.9,
+      "maximum": 3,
+      "description": "Line height as a multiple of the font size (default: from the theme, about 1.45)"
+     },
+     "align": {
+      "type": "string",
+      "enum": [
+       "left",
+       "justify"
+      ],
+      "description": "Paragraph alignment (default: justify for article, left otherwise). Justified lines are not hyphenated"
      },
      "pageSize": {
       "type": "string",
@@ -10694,30 +14682,82 @@
      },
      "margin": {
       "type": "number",
-      "default": 56,
       "minimum": 0,
       "maximum": 400,
-      "description": "Page margin in points (56 pt ≈ 2 cm)"
+      "description": "Page margin in points (default: from the theme, 40–76; 56 pt ≈ 2 cm)"
      },
-     "lineHeight": {
-      "type": "number",
-      "default": 1.4,
-      "minimum": 0.9,
-      "maximum": 3,
-      "description": "Line height as a multiple of the font size"
-     },
-     "pageNumbers": {
+     "toc": {
       "type": "boolean",
-      "default": false,
-      "description": "Print \"n / total\" at the bottom centre of each page"
+      "description": "Insert a table of contents with page numbers after the title (default false). A line \"[TOC]\" in the Markdown places it explicitly"
+     },
+     "tocDepth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 6,
+      "description": "How many heading levels the table of contents lists (default 3)"
+     },
+     "tocTitle": {
+      "type": "string",
+      "description": "Heading printed above the table of contents (default \"Contents\")"
+     },
+     "numbered": {
+      "type": "boolean",
+      "description": "Number the sections (1, 1.1, 1.1.1 …) in headings, contents and bookmarks (default false). A single leading H1 is treated as the document title and left unnumbered"
+     },
+     "cover": {
+      "type": "boolean",
+      "description": "Put title, subtitle, author and date on a cover page of their own (default false: a title block at the top of page 1). Needs a title (front matter or the title arg)"
      },
      "title": {
       "type": "string",
-      "description": "Document title to store in the metadata"
+      "description": "Document title: printed in the title block / cover and stored in the metadata (default: front matter \"title\", else the first heading is used for the metadata only)"
      },
-     "output": {
+     "author": {
       "type": "string",
-      "description": "VFS path to write (default: <input>.pdf or document.pdf)"
+      "description": "Author for the title block and the metadata (default: front matter \"author\")"
+     },
+     "date": {
+      "type": "string",
+      "description": "Date for the title block (default: front matter \"date\")"
+     },
+     "header": {
+      "type": "string",
+      "description": "Running header as \"left|centre|right\" with placeholders {title} {author} {date} {section} {page} {pages}, e.g. \"{title}||{section}\" (default: none). Not printed on a cover page"
+     },
+     "footer": {
+      "type": "string",
+      "description": "Running footer, same syntax as header (default: \"||{page} / {pages}\" when the document has more than one page and pageNumbers is not false)"
+     },
+     "pageNumbers": {
+      "type": "boolean",
+      "description": "false removes the default page-number footer (default true)"
+     },
+     "h1Break": {
+      "type": "boolean",
+      "default": false,
+      "description": "Start every level-1 heading on a new page"
+     },
+     "highlight": {
+      "type": "boolean",
+      "description": "Syntax-highlight fenced code that names a language (default true)"
+     },
+     "math": {
+      "type": "boolean",
+      "description": "Typeset $…$ and $$…$$ as maths (default true; loads MathJax, 2 MB, only when a formula is present). false leaves dollar signs alone"
+     },
+     "remoteImages": {
+      "type": "boolean",
+      "default": false,
+      "description": "Download http(s) images referenced by the Markdown (the host must allow cross-origin requests); otherwise they are replaced by their alt text and listed in missingImages"
+     },
+     "smartQuotes": {
+      "type": "boolean",
+      "default": false,
+      "description": "Turn straight quotes into curly ones and \"...\" into an ellipsis outside code"
+     },
+     "breaks": {
+      "type": "boolean",
+      "description": "Treat a single newline inside a paragraph as a line break (default false, as in CommonMark)"
      }
     },
     "type": "object"
