@@ -4673,6 +4673,696 @@
    "readOnly": false
   },
   {
+   "name": "bim.create",
+   "room": "bim",
+   "description": "Write an IFC4 building model from a compact description. Give the description inline as spec (a JSON object) or as input (a VFS .json or .yaml file). Units are metres; x east, y north, z up; every storey is described relative to its own floor. The result is a complete, valid IFC: project › site › building › storeys, one IfcWall per wall segment with mitred corners, doors and windows that cut real openings in their wall (IfcOpeningElement + voids/fills relations), slabs, columns, beams, stairs, spaces, a roof, materials, element types, Pset_*Common property sets and Qto_*BaseQuantities worked out from the geometry. Open it in any BIM viewer, or continue here: bim.info, bim.plan (floor plan), bim.quantities (take-off), bim.toMesh, mesh.render (a picture — it reads .ifc directly).\nspec = { name, building?, site?, author?, organization?, north? (compass bearing of the +y axis, degrees), storeys: [storey…], roof? }\nstorey = { name, height (floor to floor, m), elevation? (default: stacked on the storey below), walls?, doors?, windows?, slab?, slabs?, columns?, beams?, spaces?, stairs?, objects? }\nwall   = { id, path: [[x,y],[x,y],…], closed? (join last point to first), thickness (default 0.2), height? (default: storey height), base? (default 0), align? \"center\" | \"left\" | \"right\" of the path (default center), external? , material?, color?, name? } — one IfcWall per segment, corners mitred; segments are addressed \"id.0\", \"id.1\", …\ndoor   = { wall: \"id\" or \"id.2\", segment? , at? (distance along the segment from its start to the centre of the door; default: the middle), width (0.9), height (2.1), name? }\nwindow = { wall, segment?, at?, width (1.2), height (1.2), sill (0.9), name? }\nslab   = true | { thickness (0.25), type?, holes? } — one slab per closed wall loop (inner loops become holes): on the lowest storey it runs under the walls to their outer face, above it spans between the inner faces; or slabs: [{ outline: [[x,y]…], holes?: [[[x,y]…]], thickness, top? (z of the top face, default 0), type? }]\ncolumn = { at: [x,y], size: [sx,sy] or radius, height?, base?, rotation? (degrees), material? }\nbeam   = { from: [x,y], to: [x,y], size: [width, depth] (default [0.2,0.4]), top? (z of the top face, default: storey height), material? }\nspace  = { name, outline: [[x,y]…], height?, longName? } — or spaces: \"auto\" for one space inside each closed wall loop\nstair  = { at: [x,y] (middle of the foot of the first step), direction? (degrees, 0 = +x), width (1.0), steps? , run (0.27), height? (default: storey height) }\nobject = { class? (IfcBuildingElementProxy | IfcFurniture | IfcMember | IfcPlate | IfcRailing | IfcCovering | IfcFooting | IfcChimney | IfcShadingDevice), name, at: [x,y] or [x,y,z], size: [sx,sy,sz], rotation?, color?, material? } — a box, e.g. furniture\nroof   = { type: \"flat\" | \"gable\" | \"hip\" | \"shed\", pitch (degrees, default 30), overhang (0.4), thickness (0.2), ridge? \"x\" | \"y\" (default: along the longer side), rect? [x0,y0,x1,y1] (default: around the top storey's walls), gables? (false = no infill walls) }\nany element also takes props: { \"Pset_Name\": { key: value } } for extra property sets.\nThe result lists the storeys, element counts, floor area and the GlobalId of every element by its spec position (ids). For a quick building without writing a spec use bim.generate, which also returns a spec you can edit and pass back here.",
+   "inputSchema": {
+    "properties": {
+     "spec": {
+      "type": [
+       "object",
+       "string"
+      ],
+      "description": "The building description (see the tool description for its shape), as an object or a JSON string"
+     },
+     "input": {
+      "type": "string",
+      "description": "VFS path of a .json or .yaml file holding the spec, instead of spec"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of the .ifc to write (default: <building name>.ifc)"
+     },
+     "glb": {
+      "type": [
+       "boolean",
+       "string"
+      ],
+      "default": false,
+      "description": "Also write the building as a .glb mesh (true = next to the IFC, or give a path) — the same as running bim.toMesh on the result"
+     },
+     "seed": {
+      "type": "integer",
+      "description": "Make the GlobalIds reproducible: the same spec and seed always give the same file. Default: random GlobalIds, as IFC intends"
+     }
+    },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "bim.edit",
+   "room": "bim",
+   "description": "Change elements of an IFC model and write a new file; everything not touched is copied byte for byte. First select what to change — by guid, class, storey, name pattern and/or where conditions (the same selection as bim.elements; run that first to see what matches) — then give one or more actions: set renames or re-describes (name, description, objectType, tag); properties adds or overwrites property values, creating the property set if needed, e.g. {\"Pset_WallCommon\":{\"FireRating\":\"REI 60\"}} (a set shared with elements outside the selection is split, so only the selected ones change); toClass turns elements into another class, e.g. IfcBuildingElementProxy → IfcWall, between classes with the same attribute layout (IFC4: Wall, Slab, Column, Beam, Member, Plate, Roof, Stair, Ramp, Railing, Covering, CurtainWall, Footing, Pile, Chimney, ShadingDevice, BuildingElementProxy, Furniture); delete removes the elements, takes them out of every relationship, removes the openings they host together with the doors and windows in them, for a door or window also removes its opening so the wall closes up, and sweeps the shapes, placements and property values nothing else uses. The result reports how many elements were changed and lists the first few. Geometry is not edited here: rebuild with bim.create, or replace an element with bim.fromMesh.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of an IFC file in STEP form (.ifc; IFC2x3, IFC4 or IFC4x3)"
+     },
+     "class": {
+      "type": "string",
+      "description": "IFC class to keep, e.g. IfcWall, IfcDoor, IfcSpace, IfcBuildingElement; several separated by commas. Subclasses are included (IfcWall also matches IfcWallStandardCase; IfcElement matches every physical element)"
+     },
+     "storey": {
+      "type": "string",
+      "description": "Keep elements of one storey: its name (case-insensitive, * wildcards allowed), or its index counted from the lowest (0, 1, …), or \"none\" for elements that belong to no storey"
+     },
+     "name": {
+      "type": "string",
+      "description": "Wildcard pattern (* and ?) matched against the element name, tag, type name and object type, case-insensitive. Example: \"*fire*\""
+     },
+     "guid": {
+      "type": "string",
+      "description": "One or more GlobalIds (22 characters) or STEP ids (#123), separated by commas"
+     },
+     "where": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Conditions that must all hold, each \"key op value\" with op one of = != > >= < <= ~ (contains); a bare key tests that it exists. key is \"PsetName.Property\", or just \"Property\" (looked up in every property and quantity set), or one of material, type, predefinedType, objectType, description, tag. Examples: [\"Pset_WallCommon.IsExternal=true\", \"NetVolume>2\", \"material~concrete\"]"
+     },
+     "all": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow the action to apply to every element when no selection is given"
+     },
+     "set": {
+      "type": "object",
+      "description": "Attributes to overwrite on each selected element: name, description, objectType, tag (strings; null clears)"
+     },
+     "properties": {
+      "type": "object",
+      "description": "Property sets to write: { \"PsetName\": { \"Property\": value, … } }. Values may be strings, numbers or booleans"
+     },
+     "toClass": {
+      "type": "string",
+      "description": "New IFC class for the selected elements"
+     },
+     "predefinedType": {
+      "type": "string",
+      "description": "With toClass: the PredefinedType to store (e.g. PARTITIONING, FLOOR, USERDEFINED). Default: left empty"
+     },
+     "delete": {
+      "type": "boolean",
+      "default": false,
+      "description": "Remove the selected elements from the model"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of the IFC to write (default: <input>.edit.ifc)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "bim.elements",
+   "room": "bim",
+   "description": "List and query the elements of an IFC model. Without filters it returns every physical element (walls, slabs, doors, …; openings are left out unless you ask for class=IfcOpeningElement, spaces need class=IfcSpace). Filter by class (subclasses included), storey, a name pattern, GlobalId, and conditions on properties or quantities (where). Each element comes with its STEP id, GlobalId, class, name, storey, type and material; detail=full adds every property set and quantity set (values in metres, m², m³), the predefined type, tag and the wall or opening it is hosted in. Results are paged with limit / offset; total says how many matched. output writes all matches to a .csv (one column per property, named Pset.Property) or .json file instead of paging — use that for schedules.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of an IFC file in STEP form (.ifc; IFC2x3, IFC4 or IFC4x3)"
+     },
+     "class": {
+      "type": "string",
+      "description": "IFC class to keep, e.g. IfcWall, IfcDoor, IfcSpace, IfcBuildingElement; several separated by commas. Subclasses are included (IfcWall also matches IfcWallStandardCase; IfcElement matches every physical element)"
+     },
+     "storey": {
+      "type": "string",
+      "description": "Keep elements of one storey: its name (case-insensitive, * wildcards allowed), or its index counted from the lowest (0, 1, …), or \"none\" for elements that belong to no storey"
+     },
+     "name": {
+      "type": "string",
+      "description": "Wildcard pattern (* and ?) matched against the element name, tag, type name and object type, case-insensitive. Example: \"*fire*\""
+     },
+     "guid": {
+      "type": "string",
+      "description": "One or more GlobalIds (22 characters) or STEP ids (#123), separated by commas"
+     },
+     "where": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Conditions that must all hold, each \"key op value\" with op one of = != > >= < <= ~ (contains); a bare key tests that it exists. key is \"PsetName.Property\", or just \"Property\" (looked up in every property and quantity set), or one of material, type, predefinedType, objectType, description, tag. Examples: [\"Pset_WallCommon.IsExternal=true\", \"NetVolume>2\", \"material~concrete\"]"
+     },
+     "detail": {
+      "type": "string",
+      "enum": [
+       "summary",
+       "full"
+      ],
+      "default": "summary",
+      "description": "summary = identity, storey, type, material; full = also property sets and quantities"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 50,
+      "description": "How many elements to return in the result"
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Skip this many matches first"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path ending in .csv or .json: write every match there (with full detail)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": true
+  },
+  {
+   "name": "bim.fromMesh",
+   "room": "bim",
+   "description": "Bring a mesh into BIM: wrap any 3D file (glb, gltf, obj, stl, ply, off, drc) as one IFC element with a tessellated shape (IfcTriangulatedFaceSet), a name, a class, a material and its measured volume and surface area. Without into it writes a new IFC4 file with a project, site, building and one storey around the element; with into=<existing.ifc> it adds the element to that model, in the storey you name (IFC4 or later only — IFC2x3 has no tessellated shapes). The mesh is taken as metres, Y up (the mesh room's convention) and turned to IFC's Z up; use scale for other units (0.001 for millimetres) and upAxis=z if the file is already Z up. position moves it, in the IFC's plan coordinates. Class is Wall, Slab, Column, Beam, Member, Plate, Roof, Stair, Ramp, Railing, Covering, CurtainWall, Footing, Pile, Chimney, ShadingDevice, BuildingElementProxy, Furniture — BuildingElementProxy by default, the honest class for \"a thing with a shape\". Large meshes make large text files: about 60 bytes per triangle; simplify first with mesh.simplify (the limit here is 400 000 triangles).",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of the mesh: glb, gltf, obj, stl, ply, off or drc"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of the .ifc to write (default: <input>.ifc, or <into>.add.ifc)"
+     },
+     "into": {
+      "type": "string",
+      "description": "An existing IFC4 file to add the element to (it is not modified; the result is written to output)"
+     },
+     "storey": {
+      "type": "string",
+      "description": "With into: the storey that will contain the element — name or index from the lowest (default: the lowest). Without into: the name of the new storey"
+     },
+     "class": {
+      "type": "string",
+      "default": "IfcBuildingElementProxy",
+      "description": "IFC class of the new element"
+     },
+     "name": {
+      "type": "string",
+      "description": "Element name (default: the mesh file name)"
+     },
+     "scale": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 1,
+      "description": "Multiply mesh coordinates by this to get metres"
+     },
+     "upAxis": {
+      "type": "string",
+      "enum": [
+       "y",
+       "z"
+      ],
+      "default": "y",
+      "description": "Which axis points up in the mesh file"
+     },
+     "position": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "description": "Where to put the mesh origin: [x, y, z] in metres, in IFC axes (z up), relative to the storey"
+     },
+     "color": {
+      "type": "string",
+      "description": "Surface colour #rrggbb (default: the average vertex colour of the mesh, else a neutral grey)"
+     },
+     "material": {
+      "type": "string",
+      "description": "Material name to associate"
+     },
+     "properties": {
+      "type": "object",
+      "description": "Extra property sets: { \"PsetName\": { \"Property\": value } }"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "bim.generate",
+   "room": "bim",
+   "description": "Make a whole building from a few numbers, with no description to write: outer size, number of storeys, footprint shape (rect, L, U or courtyard), roof, and a rhythm of windows. It writes an IFC4 file exactly as bim.create does (walls with mitred corners, windows and an entrance door cutting real openings, a slab and a space per storey, the roof, materials, types, property sets and quantities) and also saves the description it used as <name>.bim.json — edit that file (move a door, add partitions, columns, rooms) and pass it to bim.create input=… to refine the building. width runs along x (the entrance front), depth along y. Pitched roofs (gable, hip, shed) need the rect footprint; other footprints get a flat roof and a note.",
+   "inputSchema": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "default": "Building",
+      "description": "Project and building name; also the default file name"
+     },
+     "width": {
+      "type": "number",
+      "minimum": 2,
+      "maximum": 500,
+      "default": 12,
+      "description": "Outer size along x, metres"
+     },
+     "depth": {
+      "type": "number",
+      "minimum": 2,
+      "maximum": 500,
+      "default": 8,
+      "description": "Outer size along y, metres"
+     },
+     "storeys": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "default": 2,
+      "description": "Number of storeys"
+     },
+     "storeyHeight": {
+      "type": "number",
+      "minimum": 2,
+      "maximum": 10,
+      "default": 3,
+      "description": "Floor-to-floor height, metres"
+     },
+     "footprint": {
+      "type": "string",
+      "enum": [
+       "rect",
+       "L",
+       "U",
+       "courtyard"
+      ],
+      "default": "rect",
+      "description": "Plan shape: rect, L (one corner cut away), U (a notch in the back) or courtyard (a ring around an open yard)"
+     },
+     "wing": {
+      "type": "number",
+      "minimum": 0.2,
+      "maximum": 0.8,
+      "default": 0.5,
+      "description": "L / U / courtyard: how deep the wings are, as a fraction of the size"
+     },
+     "wallThickness": {
+      "type": "number",
+      "minimum": 0.05,
+      "maximum": 1.5,
+      "default": 0.3,
+      "description": "External wall thickness, metres (measured inwards from the outer size)"
+     },
+     "slabThickness": {
+      "type": "number",
+      "minimum": 0.05,
+      "maximum": 1.5,
+      "default": 0.25,
+      "description": "Floor slab thickness, metres"
+     },
+     "roof": {
+      "type": "string",
+      "enum": [
+       "flat",
+       "gable",
+       "hip",
+       "shed",
+       "none"
+      ],
+      "default": "gable",
+      "description": "Roof shape; none = leave the top open"
+     },
+     "pitch": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 75,
+      "default": 30,
+      "description": "Roof slope in degrees (gable, hip, shed)"
+     },
+     "overhang": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3,
+      "default": 0.4,
+      "description": "How far a pitched roof projects beyond the walls, metres"
+     },
+     "windowSpacing": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 50,
+      "default": 2.5,
+      "description": "Distance between window centres along each wall, metres; 0 = no windows"
+     },
+     "windowWidth": {
+      "type": "number",
+      "minimum": 0.2,
+      "maximum": 10,
+      "default": 1.2,
+      "description": "Window width, metres"
+     },
+     "windowHeight": {
+      "type": "number",
+      "minimum": 0.2,
+      "maximum": 6,
+      "default": 1.3,
+      "description": "Window height, metres"
+     },
+     "sill": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 5,
+      "default": 0.9,
+      "description": "Height of the window sill above the floor, metres"
+     },
+     "door": {
+      "type": "boolean",
+      "default": true,
+      "description": "Put an entrance door in the middle of the front wall (y = 0) on the ground floor"
+     },
+     "doorWidth": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 6,
+      "default": 1,
+      "description": "Entrance door width, metres"
+     },
+     "doorHeight": {
+      "type": "number",
+      "minimum": 1.5,
+      "maximum": 6,
+      "default": 2.1,
+      "description": "Entrance door height, metres"
+     },
+     "stairs": {
+      "type": "boolean",
+      "default": false,
+      "description": "With more than one storey: add a straight stair along the back wall on each floor and an opening in the slab above it"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of the .ifc (default: <name>.ifc)"
+     },
+     "glb": {
+      "type": [
+       "boolean",
+       "string"
+      ],
+      "default": false,
+      "description": "Also write the building as a .glb mesh (true = next to the IFC, or give a path) — the same as running bim.toMesh on the result"
+     },
+     "seed": {
+      "type": "integer",
+      "description": "Make the GlobalIds reproducible: the same spec and seed always give the same file. Default: random GlobalIds, as IFC intends"
+     }
+    },
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "bim.info",
+   "room": "bim",
+   "description": "Describe an IFC file without changing it: schema (IFC2X3, IFC4, IFC4X3), the software that wrote it, project / site / building names, the units it uses, every storey with its elevation and number of physical elements (openings and spaces not counted), how many elements there are of each class (IfcWall, IfcDoor, …), materials, property-set and quantity-set names with how often they occur, and the size of the file. Start here with an unknown model; then bim.elements to query, bim.quantities for a take-off, bim.plan for a drawing, bim.validate to check it, mesh.render to look at it. Elevations and lengths are reported in metres whatever the file uses.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of an IFC file in STEP form (.ifc; IFC2x3, IFC4 or IFC4x3)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": true
+  },
+  {
+   "name": "bim.plan",
+   "room": "bim",
+   "description": "Draw a floor plan of a storey as SVG: the model is cut by a horizontal plane (1.2 m above the floor by default) and what the plane passes through is drawn the way an architect would — walls and columns filled solid, windows as light frames, doors with their leaf and swing arc, the slab outline underneath, stairs and furniture below the cut by their edges, each space labelled with its name and floor area, overall dimensions, a scale bar and a title. The SVG is in metres with a physical size for the chosen scale (1:100 by default), so it prints true to scale. storey picks the level by name or by index from the lowest; storey=all writes one drawing per storey. png=true also rasterises each drawing so it can be looked at directly. The result reports the extent of the plan, how many elements of each class were cut and the spaces with their areas (from the model's quantities when present, else measured from the drawing). Works on any IFC with geometry, not just models made here; a model without storeys gets one plan cut above its lowest point.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of an IFC file in STEP form (.ifc; IFC2x3, IFC4 or IFC4x3)"
+     },
+     "storey": {
+      "type": "string",
+      "default": "0",
+      "description": "Storey name, index from the lowest (0, 1, …), or \"all\""
+     },
+     "cutHeight": {
+      "type": "number",
+      "minimum": 0.05,
+      "maximum": 20,
+      "default": 1.2,
+      "description": "Height of the cutting plane above the storey floor, metres"
+     },
+     "scale": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 5000,
+      "default": 100,
+      "description": "Drawing scale 1:N — 50 for a detailed plan, 100 for a house, 200+ for large buildings"
+     },
+     "labels": {
+      "type": "boolean",
+      "default": true,
+      "description": "Label spaces with name and area"
+     },
+     "dimensions": {
+      "type": "boolean",
+      "default": true,
+      "description": "Draw overall width and depth"
+     },
+     "north": {
+      "type": "boolean",
+      "default": false,
+      "description": "Draw a north arrow from the model's TrueNorth (up when the model declares none)"
+     },
+     "theme": {
+      "type": "string",
+      "enum": [
+       "paper",
+       "blueprint"
+      ],
+      "default": "paper",
+      "description": "paper = black on white; blueprint = white on blue"
+     },
+     "png": {
+      "type": [
+       "boolean",
+       "integer"
+      ],
+      "default": false,
+      "description": "Also write a PNG of each drawing: true = 1600 px wide, or a width in pixels"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of the SVG (default: <input>.plan.svg; with storey=all: <input>.plan-<n>.svg)"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "bim.quantities",
+   "room": "bim",
+   "description": "Quantity take-off: count, total length, area and volume of the elements of an IFC model, grouped by class, storey, type, material, predefined type or name (any combination, in the order given). Numbers come from the model's own quantity sets (Qto_…BaseQuantities / BaseQuantities) when an element has them; otherwise they are measured from the tessellated geometry — each row says which (source: qto, geometry or mixed). Area means the net face area for walls, doors, windows and plates, and the top surface for slabs, roofs, coverings and spaces; length is reported for linear elements (walls, beams, columns, members, railings, pipes). Everything is in metres, m² and m³ regardless of the file's units. Select a subset with class / storey / name / where; output writes the schedule as CSV. source=geometry ignores the quantity sets (a way to check them); source=qto never tessellates and leaves elements without quantity sets empty.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of an IFC file in STEP form (.ifc; IFC2x3, IFC4 or IFC4x3)"
+     },
+     "class": {
+      "type": "string",
+      "description": "IFC class to keep, e.g. IfcWall, IfcDoor, IfcSpace, IfcBuildingElement; several separated by commas. Subclasses are included (IfcWall also matches IfcWallStandardCase; IfcElement matches every physical element)"
+     },
+     "storey": {
+      "type": "string",
+      "description": "Keep elements of one storey: its name (case-insensitive, * wildcards allowed), or its index counted from the lowest (0, 1, …), or \"none\" for elements that belong to no storey"
+     },
+     "name": {
+      "type": "string",
+      "description": "Wildcard pattern (* and ?) matched against the element name, tag, type name and object type, case-insensitive. Example: \"*fire*\""
+     },
+     "guid": {
+      "type": "string",
+      "description": "One or more GlobalIds (22 characters) or STEP ids (#123), separated by commas"
+     },
+     "where": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Conditions that must all hold, each \"key op value\" with op one of = != > >= < <= ~ (contains); a bare key tests that it exists. key is \"PsetName.Property\", or just \"Property\" (looked up in every property and quantity set), or one of material, type, predefinedType, objectType, description, tag. Examples: [\"Pset_WallCommon.IsExternal=true\", \"NetVolume>2\", \"material~concrete\"]"
+     },
+     "groupBy": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "class",
+        "storey",
+        "type",
+        "material",
+        "predefinedType",
+        "name"
+       ]
+      },
+      "default": [
+       "class"
+      ],
+      "description": "Columns to group by, in order: class, storey, type, material, predefinedType, name"
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "qto",
+       "geometry"
+      ],
+      "default": "auto",
+      "description": "auto = quantity sets where present, geometry otherwise"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path of a .csv to write the schedule to"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": true
+  },
+  {
+   "name": "bim.toMesh",
+   "room": "bim",
+   "description": "Turn an IFC model into a triangle mesh: every element's solids are evaluated (extrusions, booleans, openings cut out, BReps, mapped items) and written as GLB / glTF, OBJ, STL, PLY or OFF in metres, Y up. GLB and glTF keep the model's structure: one node per element, named, grouped under a node per storey, with the GlobalId, class, storey and STEP id in the node's extras, and one material per IFC colour (glass stays transparent) — so a viewer or game engine can still pick single elements. nodes=false, and the other formats, merge everything into one mesh with the colours as vertex colours. Filter with class / storey / name / where (e.g. structure only: class=IfcWall,IfcSlab,IfcColumn,IfcBeam). colors=class paints by element class instead of the file's own styles, which makes any model readable. spaces=true adds the room volumes. Follow with mesh.optimize or mesh.compress to shrink it for the web, mesh.render for a picture, or mesh.lowpoly for a stylised version.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of an IFC file in STEP form (.ifc; IFC2x3, IFC4 or IFC4x3)"
+     },
+     "class": {
+      "type": "string",
+      "description": "IFC class to keep, e.g. IfcWall, IfcDoor, IfcSpace, IfcBuildingElement; several separated by commas. Subclasses are included (IfcWall also matches IfcWallStandardCase; IfcElement matches every physical element)"
+     },
+     "storey": {
+      "type": "string",
+      "description": "Keep elements of one storey: its name (case-insensitive, * wildcards allowed), or its index counted from the lowest (0, 1, …), or \"none\" for elements that belong to no storey"
+     },
+     "name": {
+      "type": "string",
+      "description": "Wildcard pattern (* and ?) matched against the element name, tag, type name and object type, case-insensitive. Example: \"*fire*\""
+     },
+     "guid": {
+      "type": "string",
+      "description": "One or more GlobalIds (22 characters) or STEP ids (#123), separated by commas"
+     },
+     "where": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Conditions that must all hold, each \"key op value\" with op one of = != > >= < <= ~ (contains); a bare key tests that it exists. key is \"PsetName.Property\", or just \"Property\" (looked up in every property and quantity set), or one of material, type, predefinedType, objectType, description, tag. Examples: [\"Pset_WallCommon.IsExternal=true\", \"NetVolume>2\", \"material~concrete\"]"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; the extension picks the format (glb, gltf, obj, stl, ply, off). Default: <input>.glb"
+     },
+     "nodes": {
+      "type": "boolean",
+      "default": true,
+      "description": "glb / gltf: keep one named node per element (with GlobalId in extras). false = one merged mesh with vertex colours"
+     },
+     "colors": {
+      "type": "string",
+      "enum": [
+       "ifc",
+       "class",
+       "none"
+      ],
+      "default": "ifc",
+      "description": "ifc = the surface styles of the file (class colours where it has none); class = a fixed colour per class; none = no colour"
+     },
+     "spaces": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include IfcSpace volumes (translucent)"
+     },
+     "segments": {
+      "type": "integer",
+      "minimum": 6,
+      "maximum": 64,
+      "default": 12,
+      "description": "Facets per full circle when curved shapes are tessellated"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "bim.validate",
+   "room": "bim",
+   "description": "Check an IFC file for the structural faults that make BIM tools reject or misread it, and say how to fix each one. Checks: STEP syntax and truncated files; duplicate instance ids; references to instances that do not exist; missing or duplicated IfcProject; missing units; GlobalIds that are malformed or used twice; storeys not attached to a building; elements that sit in no storey or spatial container; elements without a placement or without geometry; openings that void nothing and doors or windows that fill a missing opening; relationships with nothing in them; duplicate storey elevations. valid is true when there are no errors (warnings and notes do not count). Each issue has a severity (error, warning, note), a count and example STEP ids you can pass to bim.elements guid=#id. This checks the structure, not the full EXPRESS schema or model-view rules — for certification use the buildingSMART validation service.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of an IFC file in STEP form (.ifc; IFC2x3, IFC4 or IFC4x3)"
+     },
+     "examples": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 50,
+      "default": 5,
+      "description": "How many example ids to list per issue"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": true
+  },
+  {
    "name": "claude.audio",
    "room": "claude",
    "description": "Turn audio into what a model can read: a labelled spectrogram and a waveform image (fitted to the resolution tier) plus measured numbers — duration, loudness, peaks, dominant frequencies, tempo and pitch where detectable. For spoken content set transcribe=true: it runs speech.transcribe (Whisper in the browser; the first use downloads the model weights from the Hugging Face Hub — about 80–210 MB for the default model — and caches them) and adds the transcript as a text part. Returns the image files, the transcript if asked, token costs and the measurements.",
@@ -12076,7 +12766,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "method": {
       "type": "string",
@@ -12144,7 +12834,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "output": {
       "type": "string",
@@ -12593,7 +13283,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      }
     },
     "required": [
@@ -12612,7 +13302,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "ratios": {
       "type": "array",
@@ -12656,6 +13346,118 @@
    "readOnly": false
   },
   {
+   "name": "mesh.lowpoly",
+   "room": "mesh",
+   "description": "Turn any model into a low-poly asset in the style of first-generation 3D consoles (PS1 / N64 era) or of modern faceted \"low poly\" art. In one pass it: (1) cuts the model down to `triangles` (default 800 — a character of that era; a prop is 50–300, a whole scene a few thousand), switching to topology-free reduction when the careful simplifier cannot get there; (2) with snap > 0 moves every vertex onto a coarse grid of that many steps along the longest side, as limited vertex precision did (try 64–256); (3) handles colour: a model with one texture keeps it, shrunk to textureSize pixels and cut to 15-bit colour, stored with nearest-neighbour sampling so texels stay hard in any viewer (glb / gltf output); otherwise texture and material colours are baked into vertex colours — one flat colour per triangle with faceColors (the classic faceted look) — and colors > 0 reduces them to a small palette; (4) writes flat normals (shading=flat), smooth ones, or none. The result is an ordinary file every other tool reads; look at it with mesh.render style=ps1 or spin it with mesh.turntable style=ps1. Colour an untextured model first with mesh.paint.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
+     },
+     "triangles": {
+      "type": "integer",
+      "minimum": 4,
+      "description": "Target triangle count (default 800, or fewer if the model is already smaller)"
+     },
+     "ratio": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "description": "Alternative to triangles: fraction of the triangles to keep"
+     },
+     "snap": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4096,
+      "default": 0,
+      "description": "Vertex grid: steps along the longest side of the model. 0 = keep positions; 64–256 = visible old-hardware imprecision"
+     },
+     "shading": {
+      "type": "string",
+      "enum": [
+       "flat",
+       "smooth",
+       "none"
+      ],
+      "default": "flat",
+      "description": "Normals written: flat = faceted (the look), smooth = rounded, none = smallest file"
+     },
+     "texture": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "keep",
+       "bake",
+       "drop"
+      ],
+      "default": "auto",
+      "description": "auto = keep a single texture when writing glb/gltf, else bake it into vertex colours; keep = fail if it cannot be kept; bake = always vertex colours; drop = ignore textures and material colours"
+     },
+     "textureSize": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 1024,
+      "default": 128,
+      "description": "Longest side of the kept texture in pixels (64–256 is period-correct)"
+     },
+     "colorBits": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 8,
+      "default": 5,
+      "description": "Bits per colour channel of the kept texture; 5 = 15-bit colour, 8 = leave as is"
+     },
+     "dither": {
+      "type": "boolean",
+      "default": true,
+      "description": "Ordered 4×4 dither when cutting the texture colour depth"
+     },
+     "faceColors": {
+      "type": "boolean",
+      "default": true,
+      "description": "When colours are baked: one flat colour per triangle instead of blending between vertices"
+     },
+     "colors": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 256,
+      "default": 0,
+      "description": "When colours are baked: reduce them to at most this many (median cut). 0 = no limit; 16 is a typical period palette"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
    "name": "mesh.measure",
    "room": "mesh",
    "description": "Measure a mesh: bounding box and its size, surface area, enclosed volume, centre of mass (uniform density), surface centroid and, with density, the mass. Lengths are in the units of the file (STL has none — commonly millimetres; glTF is metres); set unitScale to convert, e.g. 0.001 to report an mm model in metres. Volume and centre of mass are only meaningful for a watertight mesh: the result says whether it is, and gives the volume anyway with a warning if not.",
@@ -12663,7 +13465,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "unitScale": {
       "type": "number",
@@ -12749,7 +13551,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "mode": {
       "type": "string",
@@ -12815,7 +13617,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "simplify": {
       "type": "number",
@@ -12904,6 +13706,120 @@
      "output": {
       "type": "string",
       "description": "VFS path, .glb (default) or .gltf. Default: <input>.web.glb"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
+   "name": "mesh.paint",
+   "room": "mesh",
+   "description": "Give a model vertex colours, which every tool here keeps and mesh.render shows. mode=ramp (default) colours by a number computed at each vertex and mapped through the colour stops in colors: `by` is \"y\" (height, the default), \"x\", \"z\", \"r\" (distance from the origin), \"slope\" (0 on level ground … 1 on vertical faces) or any formula of x y z r (e.g. \"sin(4*x)*cos(4*z)\"); the value is stretched from its lowest to its highest over the model unless range fixes the two ends, and steps > 0 cuts the ramp into that many flat bands (terrain layers, toon looks). mode=solid paints one colour; normal maps the surface direction to RGB; parts gives each connected piece its own colour; random gives each triangle a random colour from colors. jitter adds a random light/dark variation per triangle and faces=true makes every triangle a single flat colour — together they are the hand-painted low-poly look. blend=multiply tints the colours the model already has instead of replacing them. Typical chain: mesh.heightmap → mesh.paint by=y steps=5 → mesh.lowpoly → mesh.render style=ps1.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "ramp",
+       "solid",
+       "normal",
+       "parts",
+       "random"
+      ],
+      "default": "ramp",
+      "description": "How colours are chosen (see the description)"
+     },
+     "by": {
+      "type": "string",
+      "default": "y",
+      "description": "ramp: the quantity mapped to colour — y, x, z, r, slope, or a formula of x y z r"
+     },
+     "colors": {
+      "type": [
+       "string",
+       "array"
+      ],
+      "default": "#1f3a6e,#3b8f5a,#d9c98a,#8a6f5a,#f4f4f4",
+      "description": "Colour stops, low to high, as a comma-separated list or array of #rrggbb. ramp: the gradient; parts / random: the palette to pick from"
+     },
+     "color": {
+      "type": "string",
+      "default": "#c9c4b5",
+      "description": "solid: the colour"
+     },
+     "range": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "ramp: values mapped to the first and last stop (default: the lowest and highest value found on the model)"
+     },
+     "steps": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 64,
+      "default": 0,
+      "description": "ramp: number of flat colour bands; 0 = smooth gradient"
+     },
+     "jitter": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0,
+      "description": "Random lightness variation per triangle, 0 = none, 0.15 = subtle hand-painted look"
+     },
+     "faces": {
+      "type": "boolean",
+      "default": false,
+      "description": "One flat colour per triangle (unshares the vertices); implied by jitter > 0 and by mode=random"
+     },
+     "blend": {
+      "type": "string",
+      "enum": [
+       "replace",
+       "multiply"
+      ],
+      "default": "replace",
+      "description": "replace the existing colours, or multiply with them (tint)"
+     },
+     "seed": {
+      "type": "integer",
+      "default": 1,
+      "description": "Seed for jitter / parts / random"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "glb",
+       "gltf",
+       "obj",
+       "stl",
+       "ply",
+       "off",
+       "xyz",
+       "drc"
+      ],
+      "description": "Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream"
+     },
+     "ascii": {
+      "type": "boolean",
+      "default": false,
+      "description": "stl / ply: write the text variant instead of binary"
      }
     },
     "required": [
@@ -13054,12 +13970,12 @@
   {
    "name": "mesh.render",
    "room": "mesh",
-   "description": "Render a picture of a model to PNG so you (or a vision model) can look at it. view picks a standard camera (iso, front, back, right, left, top, bottom) or \"sheet\" for a 2×2 contact sheet with front, right, top and iso views — the quickest way to understand an unknown shape; azimuth / elevation set a custom orbit angle instead. The camera always frames the whole model. wireframe draws the triangle edges, which shows mesh density and the effect of simplify / subdivide. shading=auto uses the file's normals if it has them and facets otherwise. Rendering uses WebGL2 when available and an equivalent built-in software rasteriser otherwise (backend reports which). Materials and textures are not drawn: the model is shown in one colour, or its vertex colours.",
+   "description": "Render a picture of a model to PNG so you (or a vision model) can look at it. view picks a standard camera (iso, front, back, right, left, top, bottom) or \"sheet\" for a 2×2 contact sheet with front, right, top and iso views — the quickest way to understand an unknown shape; azimuth / elevation set a custom orbit angle instead. The camera always frames the whole model. wireframe draws the triangle edges, which shows mesh density and the effect of simplify / subdivide. shading=auto uses the file's normals if it has them and facets otherwise. Rendering uses WebGL2 when available and an equivalent built-in software rasteriser otherwise (backend reports which). The model is shown in its own colours when it has any (vertex colours, glTF material colours, textures sampled per vertex), otherwise in the theme colour. style=ps1 draws it like a first-generation console instead — low resolution, hard pixels, 15-bit dithered colour, snapped vertices, unfiltered textures (see mesh.lowpoly to make the model match, mesh.turntable to see it move).",
    "inputSchema": {
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "output": {
       "type": "string",
@@ -13093,6 +14009,48 @@
       ],
       "default": "iso",
       "description": "Camera preset; sheet = four views in one image"
+     },
+     "style": {
+      "type": "string",
+      "enum": [
+       "standard",
+       "ps1"
+      ],
+      "default": "standard",
+      "description": "standard = clean antialiased shading. ps1 = first-generation console look: a small frame blown up with hard pixels, vertices snapped to whole pixels (they wobble in motion), no perspective correction on colours and textures, per-vertex lighting, 15-bit colour with ordered dither, and the model's texture drawn unfiltered"
+     },
+     "pixels": {
+      "type": "integer",
+      "minimum": 48,
+      "maximum": 1080,
+      "default": 240,
+      "description": "ps1: vertical resolution of the small frame (240 = period TV, 120 = handheld-coarse, 480 = \"hi-res mode\")"
+     },
+     "dither": {
+      "type": "boolean",
+      "default": true,
+      "description": "ps1: ordered 4×4 dither"
+     },
+     "colorBits": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 8,
+      "default": 5,
+      "description": "ps1: bits per colour channel (5 = 15-bit colour; 8 = no banding)"
+     },
+     "fog": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0,
+      "description": "ps1: fade the far side of the model into the background colour, 0 = none, 0.5 = moody"
+     },
+     "textureSize": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 1024,
+      "default": 128,
+      "description": "ps1: the texture is first shrunk to this many pixels on its long side"
      },
      "azimuth": {
       "type": "number",
@@ -13141,7 +14099,8 @@
        "phosphor",
        "clay",
        "dark",
-       "blueprint"
+       "blueprint",
+       "retro"
       ],
       "default": "phosphor",
       "description": "Colour scheme"
@@ -13193,7 +14152,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "output": {
       "type": "string",
@@ -13356,7 +14315,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "count": {
       "type": "integer",
@@ -13410,7 +14369,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "axis": {
       "type": "string",
@@ -13460,7 +14419,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "ratio": {
       "type": "number",
@@ -13530,7 +14489,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "iterations": {
       "type": "integer",
@@ -13611,7 +14570,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "limit": {
       "type": "integer",
@@ -13666,7 +14625,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "iterations": {
       "type": "integer",
@@ -13829,7 +14788,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "output": {
       "type": "string",
@@ -13934,6 +14893,185 @@
    "readOnly": false
   },
   {
+   "name": "mesh.turntable",
+   "room": "mesh",
+   "description": "Spin a model in front of the camera and write the turn as a video (mp4, webm, mov, mkv) or an animated GIF — the standard way to show a 3D asset. The camera orbits `turns` times in `seconds`, so the clip loops seamlessly. style=ps1 gives the first-generation console look, which only really shows in motion: vertices snap to whole pixels and wobble as the model turns, and textures swim because they are not perspective-corrected; pair it with a model from mesh.lowpoly and a small `pixels` value. style=standard is a clean antialiased render. Video is encoded with WebCodecs (hardware when available) and falls back to ffmpeg.wasm; GIF always goes through ffmpeg.wasm (~31 MB download on first use) and is best kept small (≤ 480 px, ≤ 15 fps). Width and height are rounded down to even numbers.",
+   "inputSchema": {
+    "properties": {
+     "input": {
+      "type": "string",
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
+     },
+     "output": {
+      "type": "string",
+      "description": "VFS path to write; the extension selects mp4 (default), webm, mov, mkv or gif. Default: <input>.turntable.mp4"
+     },
+     "width": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 3840,
+      "default": 640,
+      "description": "Frame width in pixels"
+     },
+     "height": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 2160,
+      "default": 480,
+      "description": "Frame height in pixels"
+     },
+     "seconds": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 120,
+      "default": 6,
+      "description": "Length of the clip"
+     },
+     "fps": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 60,
+      "default": 30,
+      "description": "Frames per second (ps1 feels right at 15–30)"
+     },
+     "turns": {
+      "type": "number",
+      "default": 1,
+      "description": "Full rotations over the clip; negative = the other way; whole numbers loop seamlessly"
+     },
+     "azimuth": {
+      "type": "number",
+      "default": 35,
+      "description": "Starting angle around the vertical axis, degrees"
+     },
+     "elevation": {
+      "type": "number",
+      "minimum": -89,
+      "maximum": 89,
+      "default": 20,
+      "description": "Camera height above the horizon, degrees"
+     },
+     "zoom": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 50,
+      "default": 1,
+      "description": "1 = the model fits the frame at every angle"
+     },
+     "style": {
+      "type": "string",
+      "enum": [
+       "standard",
+       "ps1"
+      ],
+      "default": "standard",
+      "description": "standard = clean antialiased shading. ps1 = first-generation console look: a small frame blown up with hard pixels, vertices snapped to whole pixels (they wobble in motion), no perspective correction on colours and textures, per-vertex lighting, 15-bit colour with ordered dither, and the model's texture drawn unfiltered"
+     },
+     "pixels": {
+      "type": "integer",
+      "minimum": 48,
+      "maximum": 1080,
+      "default": 240,
+      "description": "ps1: vertical resolution of the small frame (240 = period TV, 120 = handheld-coarse, 480 = \"hi-res mode\")"
+     },
+     "dither": {
+      "type": "boolean",
+      "default": true,
+      "description": "ps1: ordered 4×4 dither"
+     },
+     "colorBits": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 8,
+      "default": 5,
+      "description": "ps1: bits per colour channel (5 = 15-bit colour; 8 = no banding)"
+     },
+     "fog": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0,
+      "description": "ps1: fade the far side of the model into the background colour, 0 = none, 0.5 = moody"
+     },
+     "textureSize": {
+      "type": "integer",
+      "minimum": 8,
+      "maximum": 1024,
+      "default": 128,
+      "description": "ps1: the texture is first shrunk to this many pixels on its long side"
+     },
+     "shading": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "smooth",
+       "flat"
+      ],
+      "default": "auto",
+      "description": "auto = the file's normals if present, else faceted"
+     },
+     "wireframe": {
+      "type": "boolean",
+      "default": false,
+      "description": "Draw triangle edges over the surface"
+     },
+     "theme": {
+      "type": "string",
+      "enum": [
+       "phosphor",
+       "clay",
+       "dark",
+       "blueprint",
+       "retro"
+      ],
+      "default": "retro",
+      "description": "Colour scheme"
+     },
+     "color": {
+      "type": "string",
+      "description": "Surface colour as #rrggbb where the model has no colours of its own (default: from the theme)"
+     },
+     "background": {
+      "type": "string",
+      "description": "#rrggbb (default: from the theme)"
+     },
+     "vertexColors": {
+      "type": "boolean",
+      "default": true,
+      "description": "Use the model's own colours (vertex colours, material colours, textures baked per vertex)"
+     },
+     "quality": {
+      "type": "string",
+      "enum": [
+       "very-low",
+       "low",
+       "medium",
+       "high",
+       "very-high"
+      ],
+      "default": "high",
+      "description": "Video quality / bitrate"
+     },
+     "backend": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "webcodecs",
+       "ffmpeg"
+      ],
+      "default": "auto",
+      "description": "Video encoder; auto = WebCodecs with ffmpeg.wasm as fallback"
+     }
+    },
+    "required": [
+     "input"
+    ],
+    "type": "object"
+   },
+   "gpu": false,
+   "readOnly": false
+  },
+  {
    "name": "mesh.validate",
    "room": "mesh",
    "description": "Check the topology of a triangle mesh and say whether it is a proper solid. Reports open (boundary) edges and the number of holes, non-manifold edges (shared by more than two triangles), edges whose two triangles disagree on orientation, degenerate / zero-area / duplicate triangles, unused vertices, connected pieces, Euler characteristic and genus, plus the verdicts closed, manifold, orientable, watertight and outwardFacing. Use it before 3D printing, before mesh.boolean, or when a volume looks wrong. issues lists each problem with the mesh.repair option that fixes it. Vertices at the same position are treated as one, so files that split vertices along seams (glTF, OBJ with normals) are judged fairly.",
@@ -13941,7 +15079,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "tolerance": {
       "type": "number",
@@ -13966,7 +15104,7 @@
     "properties": {
      "input": {
       "type": "string",
-      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)"
+      "description": "VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)"
      },
      "tolerance": {
       "type": "number",

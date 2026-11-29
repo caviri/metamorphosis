@@ -139,7 +139,14 @@ M.on('vfs', () => { clearTimeout(listFiles.t); listFiles.t = setTimeout(listFile
 // ───────────────────────────────────────────────────────── viewport ──
 let shown = null;
 const PREVIEW_MODULE = [[/pdf$/, 'pdf'], [/geo\+json|kml|gpx/, 'geo'], [/^video\//, 'video'], [/^audio\//, 'audio'], [/^model\//, 'mesh']];
-async function render(path) {
+// One preview at a time: a previewer that is still loading must not add its content under a newer one. Requests made
+// meanwhile collapse to the latest; a previewer stuck for 10 s no longer holds the queue.
+let renderBusy = null, renderNext = null;
+function render(path) {
+  renderNext = path;
+  return (renderBusy ||= (async () => { try { while (renderNext !== null) { const p = renderNext; renderNext = null; await Promise.race([renderNow(p), new Promise((r) => setTimeout(r, 10000))]); } } finally { renderBusy = null; } })());
+}
+async function renderNow(path) {
   const el = $('viewport');
   let stat; try { stat = vfs.stat(path); } catch { return; }
   shown = stat.path; $('view-name').textContent = stat.path;
@@ -283,7 +290,7 @@ function nav() {
 
 // the strip at the very top: this room's tools (on the hub: every room's, from tools.json), right to left, in Greek:
 // the family as a Greek word, the verb transliterated into Greek letters. Hover shows the real name.
-const GR_DOMAIN = { image: 'εἰκών', analysis: 'ἀνάλυσις', synth: 'σύνθεσις', dither: 'κόκκος', gpu: 'φῶς', vision: 'ὅρασις', pdf: 'βίβλος', video: 'κίνησις', audio: 'φωνή', geo: 'γῆ', mesh: 'μορφή', data: 'ἀριθμός', file: 'ἀρχεῖον', hash: 'σύνοψις', encode: 'κῶδιξ', archive: 'θήκη', doc: 'λόγος', text: 'κείμενον', claude: 'νοῦς', fs: 'ὕλη', sys: 'σύστημα' };
+const GR_DOMAIN = { image: 'εἰκών', analysis: 'ἀνάλυσις', synth: 'σύνθεσις', dither: 'κόκκος', gpu: 'φῶς', vision: 'ὅρασις', pdf: 'βίβλος', video: 'κίνησις', audio: 'φωνή', geo: 'γῆ', mesh: 'μορφή', bim: 'δόμος', data: 'ἀριθμός', file: 'ἀρχεῖον', hash: 'σύνοψις', encode: 'κῶδιξ', archive: 'θήκη', doc: 'λόγος', text: 'κείμενον', claude: 'νοῦς', fs: 'ὕλη', sys: 'σύστημα' };
 const GR_PAIR = { th: 'θ', ph: 'φ', ch: 'χ', ps: 'ψ', ks: 'ξ', ou: 'ου', ee: 'η', oo: 'ω' };
 const GR_ONE = { a: 'α', b: 'β', c: 'κ', d: 'δ', e: 'ε', f: 'φ', g: 'γ', h: 'η', i: 'ι', j: 'ι', k: 'κ', l: 'λ', m: 'μ', n: 'ν', o: 'ο', p: 'π', q: 'κ', r: 'ρ', s: 'σ', t: 'τ', u: 'υ', v: 'β', w: 'ω', x: 'ξ', y: 'υ', z: 'ζ' };
 function greek(word) {

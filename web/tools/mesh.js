@@ -3,13 +3,14 @@
 // Geometry is plain typed arrays (web/js/mesh/geom.js). Three WASM libraries are fetched on first use only: Draco,
 // meshoptimizer and Manifold (web/js/mesh/libs.js). Convention: right-handed, Y up, counter-clockwise front faces (glTF).
 import { M, vfs, register } from '../js/core.js';
-import { canvasOf, saveCanvas, decode } from '../js/img.js';
+import { canvasOf, saveCanvas, decode, encode } from '../js/img.js';
 import * as G from '../js/mesh/geom.js';
 import { readObj, writeObj, readStl, writeStl, readPly, writePly, readOff, writeOff, readXyz, writeXyz, sniffMesh } from '../js/mesh/io.js';
 import { readDoc, writeDoc, docToGeo, geoToDoc, docStats, dracoEncode, dracoDecode, reindex, quantize, dequantize, dracoCompress, texturesToWebp } from '../js/mesh/gltf.js';
 import { compileExpr, EXPR_HELP, parsePoints, parsePath, parseSvg, textMask, tidyLoops } from '../js/mesh/build.js';
 import { manifold, meshoptSimplifier } from '../js/mesh/libs.js';
-import { VIEWS, THEMES, styleOf, renderInto, viewer } from '../js/mesh/render.js';
+import { VIEWS, THEMES, styleOf, renderInto, viewer, camera, prepare, GLRenderer } from '../js/mesh/render.js';
+import { ps1Render, retroFrame, blitRetro, shrinkTexture, crushImage, sampleTexture, parseColor, ramp, faceColors, quantizeColors, snapPositions } from '../js/mesh/retro.js';
 
 const FORMATS = ['glb', 'gltf', 'obj', 'stl', 'ply', 'off', 'xyz', 'drc'];
 const MAX_TRIANGLES = 8e6;
@@ -17,7 +18,7 @@ const r = (x, d = 6) => (Number.isFinite(x) ? +x.toPrecision(d) : null);
 const r3 = (v, d = 6) => v.map((x) => r(x, d));
 const pct = (a, b) => (a > 0 ? r((1 - b / a) * 100, 4) : 0);
 
-const IN = { type: 'string', description: 'VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content)' };
+const IN = { type: 'string', description: 'VFS path of a 3D file: glb, gltf, obj, stl, ply, off, xyz or drc (the format is taken from the extension, else sniffed from the content). An .ifc building model is read too: its elements are tessellated in metres, Y up, with their IFC colours as vertex colours (write IFC with bim.fromMesh)' };
 const OUT = {
   output: { type: 'string', description: 'VFS path to write; its extension selects the format (glb, gltf, obj, stl, ply, off, xyz, drc). Default: derived from the input name' },
   format: { type: 'string', enum: FORMATS, description: 'Output format when the output path has no usable extension. glb = binary glTF (default for new models); gltf = one self-contained JSON file with embedded data; drc = raw Draco stream' },
@@ -30,6 +31,7 @@ M.on('vfs', (d) => { if (cache.value && d?.path === cache.value.path) cache = { 
 
 function formatOf(path, bytes) {
   const ext = vfs.extOf(path); if (FORMATS.includes(ext)) return ext;
+  if (ext === 'ifc' || (bytes.length > 12 && new TextDecoder().decode(bytes.subarray(0, 64)).trimStart().startsWith('ISO-10303-21'))) return 'ifc';
   const s = sniffMesh(bytes); if (s) return s;
   throw new Error(`"${path}" is not a 3D file this room reads (${vfs.stat(path).mime}). Supported: ${FORMATS.join(', ')}. For an image use mesh.heightmap or mesh.extrude; for text use mesh.text.`);
 }
@@ -46,6 +48,7 @@ async function parse(path) {
   else if (format === 'ply') { const o = readPly(bytes); v = { parts: [o.geo], info: o.info }; }
   else if (format === 'off') { const o = readOff(text()); v = { parts: [o.geo], info: o.info }; }
   else if (format === 'xyz') { const o = readXyz(text()); v = { parts: [o.geo], info: o.info }; }
+  else if (format === 'ifc') { const { ifcToGeo } = await import('../js/bim/geometry.js'); const o = await ifcToGeo(bytes); v = { parts: o.parts, info: o.info }; }
   else { const d = await dracoDecode(bytes, null); const geo = { pos: d.attributes.POSITION, idx: d.indices }; if (d.attributes.NORMAL) geo.nrm = d.attributes.NORMAL; if (d.attributes.TEXCOORD_0) geo.uv = d.attributes.TEXCOORD_0; if (d.attributes.COLOR_0) { const nc = d.info.COLOR_0.nc, c = d.attributes.COLOR_0, n = d.points, col = new Float32Array(n * 4).fill(1), k = c.some((x) => x > 1) ? 1 / 255 : 1; for (let i = 0; i < n; i++) for (let j = 0; j < Math.min(4, nc); j++) col[i * 4 + j] = c[i * nc + j] * k; geo.col = col; } v = { parts: [geo], info: { encoding: 'draco' } }; }
   v.format = format; v.path = vfs.stat(path).path;
   cache = { bytes, value: v };
@@ -69,6 +72,31 @@ async function loadDoc(path) {
   if (p.doc) return { doc: await readDoc(vfs.read(path), { path: p.path, vfs }), format: p.format }; // fresh copy: the tools mutate it
   const { geo } = await loadGeo(path);
   return { doc: geoToDoc(geo, vfs.stemOf(path)), format: p.format };
+}
+
+/**
+ * Geometry plus what it looks like. glTF material colours are multiplied into vertex colours; base-colour textures are
+ * sampled per vertex too, unless texture=true and one image covers every part — then that image comes back as `tex`
+ * (with the uv kept) for the renderers and writers that can use it.
+ */
+async function loadLook(path, { triangles = false, texture = true } = {}) {
+  const p = await parse(path), base = await loadGeo(path, { triangles }), tri = p.parts.filter((g) => g.idx);
+  if (!p.doc || !tri.length) return { ...base, tex: null, textures: 0 };
+  const J = p.doc.json, mats = J.materials || [], srgb = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
+  const imageOf = (g) => { const t = mats[g.mat]?.pbrMetallicRoughness?.baseColorTexture; if (!t || !g.uv || (t.texCoord ?? 0) !== 0) return -1; const tx = J.textures?.[t.index], s = tx ? tx.source ?? tx.extensions?.EXT_texture_webp?.source : undefined; return s !== undefined && p.doc.images[s] ? s : -1; };
+  const factor = (g) => { const f = mats[g.mat]?.pbrMetallicRoughness?.baseColorFactor; return f && f.some((v, i) => i < 3 && v !== 1) ? [srgb(f[0]), srgb(f[1]), srgb(f[2])] : null; };
+  const used = tri.map(imageOf), distinct = [...new Set(used.filter((i) => i >= 0))];
+  if (!distinct.length && !tri.some(factor)) return { ...base, tex: null, textures: 0 };
+  const imgs = new Map();
+  for (const i of distinct) { try { imgs.set(i, await decode(p.doc.images[i].bytes, { maxSide: 1024 })); } catch { /* an unreadable texture counts as absent */ } }
+  const single = texture && distinct.length === 1 && used.every((i) => i === distinct[0]) && imgs.has(distinct[0]);
+  const plain = single && !tri.some((g) => g.col || factor(g)); // nothing to tint: leave the geo without colours
+  const parts = plain ? tri : tri.map((g, k) => {
+    const n = G.nv(g), f = factor(g) || [1, 1, 1], im = single ? null : imgs.get(used[k]), col = g.col ? g.col.slice() : new Float32Array(n * 4).fill(1);
+    for (let i = 0; i < n; i++) { let c = f; if (im) { const t = sampleTexture(im, g.uv[i * 2], g.uv[i * 2 + 1]); c = [f[0] * t[0], f[1] * t[1], f[2] * t[2]]; } col[i * 4] *= c[0]; col[i * 4 + 1] *= c[1]; col[i * 4 + 2] *= c[2]; }
+    return { ...g, col };
+  });
+  return { ...base, geo: G.merge(parts), tex: single ? imgs.get(distinct[0]) : null, textures: distinct.length };
 }
 
 // ──────────────────────────────────────────────────────────── write ──
@@ -833,10 +861,228 @@ register({
   },
 });
 
+// ═══════════════════════════════════════════════════ low poly · retro ══
+const seeded = (seed) => { let s = (seed >>> 0) || 0x9e3779b9; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+const colorList = (v, what) => { const list = (Array.isArray(v) ? v : String(v).split(/[\s,;]+/)).filter((s) => s !== ''); const out = list.map((s) => { const c = parseColor(s); if (!c) throw new Error(`${what}: "${s}" is not a colour — write #rrggbb, e.g. "#2b6cb0,#e8d9a0,#ffffff"`); return c; }); if (!out.length) throw new Error(`${what} is empty`); return out; };
+const needsColour = (fmt) => { if (['stl', 'off', 'xyz'].includes(fmt)) throw new Error(`${fmt} cannot store colours — write glb, gltf, ply, obj or drc instead (output=name.glb)`); };
+
+register({
+  name: 'mesh.paint',
+  description: `Give a model vertex colours, which every tool here keeps and mesh.render shows. mode=ramp (default) colours by a number computed at each vertex and mapped through the colour stops in colors: \`by\` is "y" (height, the default), "x", "z", "r" (distance from the origin), "slope" (0 on level ground … 1 on vertical faces) or any formula of x y z r (${'e.g. "sin(4*x)*cos(4*z)"'}); the value is stretched from its lowest to its highest over the model unless range fixes the two ends, and steps > 0 cuts the ramp into that many flat bands (terrain layers, toon looks). mode=solid paints one colour; normal maps the surface direction to RGB; parts gives each connected piece its own colour; random gives each triangle a random colour from colors. jitter adds a random light/dark variation per triangle and faces=true makes every triangle a single flat colour — together they are the hand-painted low-poly look. blend=multiply tints the colours the model already has instead of replacing them. Typical chain: mesh.heightmap → mesh.paint by=y steps=5 → mesh.lowpoly → mesh.render style=ps1.`,
+  schema: {
+    properties: {
+      input: IN,
+      mode: { type: 'string', enum: ['ramp', 'solid', 'normal', 'parts', 'random'], default: 'ramp', description: 'How colours are chosen (see the description)' },
+      by: { type: 'string', default: 'y', description: 'ramp: the quantity mapped to colour — y, x, z, r, slope, or a formula of x y z r' },
+      colors: { type: ['string', 'array'], default: '#1f3a6e,#3b8f5a,#d9c98a,#8a6f5a,#f4f4f4', description: 'Colour stops, low to high, as a comma-separated list or array of #rrggbb. ramp: the gradient; parts / random: the palette to pick from' },
+      color: { type: 'string', default: '#c9c4b5', description: 'solid: the colour' },
+      range: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'ramp: values mapped to the first and last stop (default: the lowest and highest value found on the model)' },
+      steps: { type: 'integer', minimum: 0, maximum: 64, default: 0, description: 'ramp: number of flat colour bands; 0 = smooth gradient' },
+      jitter: { type: 'number', minimum: 0, maximum: 1, default: 0, description: 'Random lightness variation per triangle, 0 = none, 0.15 = subtle hand-painted look' },
+      faces: { type: 'boolean', default: false, description: 'One flat colour per triangle (unshares the vertices); implied by jitter > 0 and by mode=random' },
+      blend: { type: 'string', enum: ['replace', 'multiply'], default: 'replace', description: 'replace the existing colours, or multiply with them (tint)' },
+      seed: { type: 'integer', default: 1, description: 'Seed for jitter / parts / random' },
+      ...OUT, ascii: ASCII,
+    },
+    required: ['input'],
+  },
+  examples: ['mesh.paint input=terrain.glb by=y steps=5 jitter=0.1', 'mesh.paint input=rock.obj mode=solid color=#7d7468 jitter=0.2 output=rock.glb', 'mesh.paint input=terrain.glb by=slope colors=#4f9a46,#6b5a48 range=[0.2,0.7]', 'mesh.paint input=assembly.stl mode=parts output=assembly.glb'],
+  async run(a) {
+    let { geo } = await loadGeo(a.input); const fmt = outFormat(a, a.input, 'glb'); needsColour(fmt);
+    const rnd = seeded(a.seed), old = a.blend === 'multiply' && geo.col ? geo.col : null; let n = G.nv(geo), info = {};
+    const perFace = (a.faces || a.jitter > 0 || a.mode === 'random') && geo.idx;
+    if ((a.mode === 'parts' || a.mode === 'random' || a.mode === 'normal' || a.by === 'slope') && !geo.idx && !(a.mode === 'normal' && geo.nrm)) throw new Error(`mode=${a.mode}${a.mode === 'ramp' ? ' by=slope' : ''} needs a triangle mesh; this is a point cloud — use mode=ramp by=y or mode=solid`);
+    const col = new Float32Array(n * 4).fill(1), set = (i, c) => { col[i * 4] = c[0]; col[i * 4 + 1] = c[1]; col[i * 4 + 2] = c[2]; };
+    if (a.mode === 'solid') { const c = parseColor(a.color); if (!c) throw new Error(`color "${a.color}" is not a colour — write #rrggbb`); for (let i = 0; i < n; i++) set(i, c); }
+    else if (a.mode === 'normal') { const g2 = geo.nrm ? geo : G.computeNormals(geo, 'smooth'); for (let i = 0; i < n; i++) set(i, [g2.nrm[i * 3] * 0.5 + 0.5, g2.nrm[i * 3 + 1] * 0.5 + 0.5, g2.nrm[i * 3 + 2] * 0.5 + 0.5]); }
+    else if (a.mode === 'parts') {
+      const stops = colorList(a.colors, 'colors'), { ids } = G.positionIds(geo.pos), parent = Int32Array.from({ length: n }, (_, i) => i), find = (v) => { while (parent[v] !== v) { parent[v] = parent[parent[v]]; v = parent[v]; } return v; };
+      for (let i = 0; i < geo.idx.length; i += 3) { const r0 = find(ids[geo.idx[i]]); parent[find(ids[geo.idx[i + 1]])] = r0; parent[find(ids[geo.idx[i + 2]])] = r0; }
+      const of = new Map(); for (let i = 0; i < n; i++) { const r0 = find(ids[i]); if (!of.has(r0)) of.set(r0, of.size < stops.length ? stops[of.size] : ramp(stops, rnd())); set(i, of.get(r0)); }
+      info.parts = of.size;
+    } else if (a.mode === 'ramp') {
+      const stops = colorList(a.colors, 'colors'), val = new Float32Array(n);
+      if (a.by === 'slope') { const g2 = G.computeNormals(geo, 'smooth'); for (let i = 0; i < n; i++) val[i] = 1 - Math.abs(g2.nrm[i * 3 + 1]); }
+      else { let f; try { f = compileExpr(a.by); } catch (e) { throw new Error(`by: ${e.message}. Use y, x, z, r, slope or a formula — ${EXPR_HELP.split(';').slice(0, 4).join(';')}`); } for (let i = 0; i < n; i++) val[i] = f(geo.pos[i * 3], geo.pos[i * 3 + 1], geo.pos[i * 3 + 2]); }
+      let lo = Infinity, hi = -Infinity; for (let i = 0; i < n; i++) { const v = val[i]; if (!Number.isFinite(v)) throw new Error(`by="${a.by}" is not a finite number at vertex ${i}`); if (v < lo) lo = v; if (v > hi) hi = v; }
+      info.valueRange = [r(lo), r(hi)]; if (a.range) [lo, hi] = a.range;
+      const span = hi - lo || 1, S = a.steps;
+      for (let i = 0; i < n; i++) { let t = Math.max(0, Math.min(1, (val[i] - lo) / span)); if (S > 0) t = S === 1 ? 0.5 : Math.min(S - 1, Math.floor(t * S)) / (S - 1); set(i, ramp(stops, t)); }
+    }
+    if (old) for (let i = 0; i < col.length; i++) col[i] *= old[i];
+    geo.col = col;
+    if (perFace) {
+      const stops = a.mode === 'random' ? colorList(a.colors, 'colors') : null, hadN = !!geo.nrm;
+      const f = faceColors(geo, null), T = G.nt(f);
+      for (let t = 0; t < T; t++) {
+        const c = stops ? stops[Math.floor(rnd() * stops.length) % stops.length] : null, k = a.jitter > 0 ? 1 + (rnd() * 2 - 1) * a.jitter : 1;
+        for (let v = 0; v < 3; v++) { const o = (t * 3 + v) * 4; for (let j = 0; j < 3; j++) f.col[o + j] = Math.max(0, Math.min(1, (c ? c[j] * (old ? f.col[o + j] : 1) : f.col[o + j]) * k)); }
+      }
+      geo = hadN ? G.computeNormals(f, 'flat') : f; n = G.nv(geo);
+    }
+    let used = new Set(); for (let i = 0; i < n && used.size < 4097; i++) used.add((Math.round(geo.col[i * 4] * 255) << 16) | (Math.round(geo.col[i * 4 + 1] * 255) << 8) | Math.round(geo.col[i * 4 + 2] * 255));
+    return { output: await saveGeo(geo, { ...a, format: fmt }, a.input, 'painted', 'glb'), mode: a.mode, ...info, colors: used.size > 4096 ? 'more than 4096' : used.size, perFace: !!perFace, ...summary(geo) };
+  },
+});
+
+register({
+  name: 'mesh.lowpoly',
+  description: 'Turn any model into a low-poly asset in the style of first-generation 3D consoles (PS1 / N64 era) or of modern faceted "low poly" art. In one pass it: (1) cuts the model down to `triangles` (default 800 — a character of that era; a prop is 50–300, a whole scene a few thousand), switching to topology-free reduction when the careful simplifier cannot get there; (2) with snap > 0 moves every vertex onto a coarse grid of that many steps along the longest side, as limited vertex precision did (try 64–256); (3) handles colour: a model with one texture keeps it, shrunk to textureSize pixels and cut to 15-bit colour, stored with nearest-neighbour sampling so texels stay hard in any viewer (glb / gltf output); otherwise texture and material colours are baked into vertex colours — one flat colour per triangle with faceColors (the classic faceted look) — and colors > 0 reduces them to a small palette; (4) writes flat normals (shading=flat), smooth ones, or none. The result is an ordinary file every other tool reads; look at it with mesh.render style=ps1 or spin it with mesh.turntable style=ps1. Colour an untextured model first with mesh.paint.',
+  schema: {
+    properties: {
+      input: IN,
+      triangles: { type: 'integer', minimum: 4, description: 'Target triangle count (default 800, or fewer if the model is already smaller)' },
+      ratio: { type: 'number', exclusiveMinimum: 0, maximum: 1, description: 'Alternative to triangles: fraction of the triangles to keep' },
+      snap: { type: 'integer', minimum: 0, maximum: 4096, default: 0, description: 'Vertex grid: steps along the longest side of the model. 0 = keep positions; 64–256 = visible old-hardware imprecision' },
+      shading: { type: 'string', enum: ['flat', 'smooth', 'none'], default: 'flat', description: 'Normals written: flat = faceted (the look), smooth = rounded, none = smallest file' },
+      texture: { type: 'string', enum: ['auto', 'keep', 'bake', 'drop'], default: 'auto', description: 'auto = keep a single texture when writing glb/gltf, else bake it into vertex colours; keep = fail if it cannot be kept; bake = always vertex colours; drop = ignore textures and material colours' },
+      textureSize: { type: 'integer', minimum: 8, maximum: 1024, default: 128, description: 'Longest side of the kept texture in pixels (64–256 is period-correct)' },
+      colorBits: { type: 'integer', minimum: 2, maximum: 8, default: 5, description: 'Bits per colour channel of the kept texture; 5 = 15-bit colour, 8 = leave as is' },
+      dither: { type: 'boolean', default: true, description: 'Ordered 4×4 dither when cutting the texture colour depth' },
+      faceColors: { type: 'boolean', default: true, description: 'When colours are baked: one flat colour per triangle instead of blending between vertices' },
+      colors: { type: 'integer', minimum: 0, maximum: 256, default: 0, description: 'When colours are baked: reduce them to at most this many (median cut). 0 = no limit; 16 is a typical period palette' },
+      ...OUT, ascii: ASCII,
+    },
+    required: ['input'],
+  },
+  examples: ['mesh.lowpoly input=statue.glb triangles=600', 'mesh.lowpoly input=character.glb triangles=900 snap=128 textureSize=64', 'mesh.lowpoly input=terrain.painted.glb ratio=0.05 colors=16 output=terrain.low.glb', 'mesh.lowpoly input=scan.ply triangles=300 shading=none output=prop.obj'],
+  async run(a, ctx) {
+    if (a.ratio !== undefined && a.triangles !== undefined) throw new Error('give triangles or ratio, not both');
+    const look = a.texture === 'drop' ? { ...(await loadGeo(a.input, { triangles: true })), tex: null } : await loadLook(a.input, { triangles: true });
+    let geo = look.geo; const before = G.nt(geo), bb = G.bbox(geo), fmt = outFormat(a, a.input, 'glb'), gltf = fmt === 'glb' || fmt === 'gltf';
+    if (a.texture === 'drop') { delete geo.col; delete geo.uv; }
+    const keepTex = !!look.tex && a.texture !== 'bake' && a.texture !== 'drop' && gltf;
+    if (a.texture === 'keep' && !keepTex) throw new Error(!gltf ? `texture=keep needs glb or gltf output (got ${fmt})` : look.textures > 1 ? `this model uses ${look.textures} textures; only a model whose every part shares one texture can keep it — use texture=auto to bake them into vertex colours` : 'this model has no base-colour texture to keep');
+    delete geo.nrm;
+    // vertices that only differ in colour (per-face paint, hard normals) would pin the simplifier: share them by position, averaging the colours.
+    // A textured model keeps its uv seams, which the simplifier understands.
+    if (!(look.tex && geo.uv)) {
+      const { ids } = G.positionIds(geo.pos), n = G.nv(geo), col = geo.col ? new Float32Array(n * 4) : null, cnt = new Uint32Array(n);
+      if (col) { for (let i = 0; i < n; i++) { const d = ids[i]; cnt[d]++; for (let j = 0; j < 4; j++) col[d * 4 + j] += geo.col[i * 4 + j]; } for (let i = 0; i < n; i++) if (cnt[i] > 1) for (let j = 0; j < 4; j++) col[i * 4 + j] /= cnt[i]; }
+      geo = G.cleanFaces({ pos: geo.pos, idx: geo.idx.map((i) => ids[i]), ...(col ? { col } : {}) }).geo;
+      if (!G.nt(geo)) throw new Error('this model has no triangles with area');
+    }
+    // 1 · fewer triangles
+    const target = Math.max(4, Math.min(before, a.triangles ?? (a.ratio !== undefined ? Math.round(before * a.ratio) : 800))); let method = 'none';
+    if (target < before) {
+      ctx.progress(0.1, 'simplifying'); const S = await meshoptSimplifier();
+      let [idx] = S.simplify(geo.idx, geo.pos, 3, target * 3, 1, []); method = 'edge collapse';
+      if (idx.length / 3 > target * 1.25 || !idx.length) { const [sl] = S.simplifySloppy(geo.idx, geo.pos, 3, null, target * 3, 1); if (sl.length && (sl.length < idx.length || !idx.length)) { idx = sl; method = 'topology-free'; } }
+      if (!idx.length) throw new Error(`could not reduce this model to ${target} triangles without losing it entirely — ask for more triangles`);
+      geo = G.compact({ ...geo, idx: Uint32Array.from(idx) });
+    }
+    // 2 · coarse vertex grid
+    let step; if (a.snap > 0) { step = snapPositions(geo, bb, a.snap); const c = G.cleanFaces(geo); geo = G.compact(c.geo || c); if (!G.nt(geo)) throw new Error(`snap=${a.snap} collapsed every triangle — use a finer grid (a larger number)`); }
+    // 3 · colour
+    let texture = 'none', palette;
+    if (keepTex) texture = 'kept';
+    else {
+      if (look.tex || geo.col) {
+        if (a.faceColors) geo = faceColors(geo, look.tex);
+        else if (look.tex) { const n = G.nv(geo), col = geo.col || new Float32Array(n * 4).fill(1); for (let i = 0; i < n; i++) { const c = sampleTexture(look.tex, geo.uv[i * 2], geo.uv[i * 2 + 1]); col[i * 4] *= c[0]; col[i * 4 + 1] *= c[1]; col[i * 4 + 2] *= c[2]; } geo.col = col; }
+        if (look.tex) texture = 'baked into vertex colours';
+        if (a.colors > 0 && geo.col) palette = quantizeColors(geo.col, a.colors);
+      }
+      delete geo.uv;
+    }
+    // 4 · normals
+    if (a.shading === 'flat') geo = G.computeNormals(geo, 'flat'); else if (a.shading === 'smooth') geo = G.computeNormals(geo, 'smooth');
+    ctx.progress(0.8, 'writing');
+    let output, tex;
+    if (gltf) {
+      const path = vfs.out(a.output, a.input, 'lowpoly', fmt), doc = geoToDoc(geo, vfs.stemOf(path)), J = doc.json, mat = { name: 'lowpoly', pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 1 } };
+      if (keepTex) {
+        const small = shrinkTexture(look.tex, a.textureSize), img = { width: small.width, height: small.height, data: small.data.slice() }; if (a.colorBits < 8) crushImage(img, a.colorBits, a.dither);
+        let cut = false; for (let i = 3; i < img.data.length; i += 4) if (img.data[i] < 128) { cut = true; break; }
+        const png = await encode(img, { format: 'png' }); doc.images = [{ bytes: png.bytes, mime: 'image/png' }]; J.images = [{ mimeType: 'image/png', name: 'texture' }];
+        J.samplers = [{ magFilter: 9728, minFilter: 9728, wrapS: 10497, wrapT: 10497 }]; J.textures = [{ source: 0, sampler: 0 }]; mat.pbrMetallicRoughness.baseColorTexture = { index: 0 };
+        if (cut) { mat.alphaMode = 'MASK'; mat.alphaCutoff = 0.5; }
+        tex = { width: img.width, height: img.height, bytes: png.bytes.length, colorBits: a.colorBits };
+      }
+      J.materials = [mat]; J.meshes[0].primitives[0].material = 0;
+      const w = await writeDoc(doc, { container: fmt });
+      output = await vfs.write(path, w.bytes, { mime: w.mime, meta: { vertices: G.nv(geo), triangles: G.nt(geo) } });
+    } else output = await saveGeo(geo, { ...a, format: fmt }, a.input, 'lowpoly', 'glb');
+    return { output, trianglesBefore: before, ...summary(geo), kept: r(G.nt(geo) / before, 4), simplifier: method, gridStep: step ? r(step, 4) : undefined, texture, textureImage: tex, palette, shading: a.shading,
+      note: G.nt(geo) > target * 1.25 ? `stopped at ${G.nt(geo)} triangles: this shape cannot be reduced further without falling apart` : !gltf && geo.col && ['stl', 'off', 'xyz'].includes(fmt) ? `${fmt} does not store colours: they were dropped — write glb, ply or obj to keep them` : undefined };
+  },
+});
+
+/** everything the two render tools share: canvas painter for one view in either style */
+const LOOK_ARGS = {
+  style: { type: 'string', enum: ['standard', 'ps1'], default: 'standard', description: 'standard = clean antialiased shading. ps1 = first-generation console look: a small frame blown up with hard pixels, vertices snapped to whole pixels (they wobble in motion), no perspective correction on colours and textures, per-vertex lighting, 15-bit colour with ordered dither, and the model\'s texture drawn unfiltered' },
+  pixels: { type: 'integer', minimum: 48, maximum: 1080, default: 240, description: 'ps1: vertical resolution of the small frame (240 = period TV, 120 = handheld-coarse, 480 = "hi-res mode")' },
+  dither: { type: 'boolean', default: true, description: 'ps1: ordered 4×4 dither' },
+  colorBits: { type: 'integer', minimum: 2, maximum: 8, default: 5, description: 'ps1: bits per colour channel (5 = 15-bit colour; 8 = no banding)' },
+  fog: { type: 'number', minimum: 0, maximum: 1, default: 0, description: 'ps1: fade the far side of the model into the background colour, 0 = none, 0.5 = moody' },
+  textureSize: { type: 'integer', minimum: 8, maximum: 1024, default: 128, description: 'ps1: the texture is first shrunk to this many pixels on its long side' },
+};
+function lookPainter(look, a, st, W, H) {
+  if (a.style !== 'ps1') return { scale: 1, paint: (g2d, rect, cam) => renderInto(g2d, rect, look.geo, cam, st, a.backend, canvasOf) };
+  const { geo, flat } = prepare(look.geo, a.shading), tex = look.tex ? shrinkTexture(look.tex, a.textureSize) : null, { scale } = retroFrame(W, H, a.pixels), bb = G.bbox(geo);
+  const o = { color: st.color, background: st.background, vertexColors: st.vertexColors, lighting: flat || !geo.nrm ? 'flat' : 'gouraud', dither: a.dither, bits: a.colorBits, fog: a.fog, tex, wireframe: st.wireframe, wire: st.wire, point: st.point, pointSize: Math.max(1, Math.round(st.pointSize / scale)) };
+  return { scale, frame: [Math.ceil(W / scale), Math.ceil(H / scale)], textured: !!tex, paint: (g2d, rect, cam) => { const w = Math.max(2, Math.ceil(rect.w / scale)), h = Math.max(2, Math.ceil(rect.h / scale)); blitRetro(g2d, rect, ps1Render(geo, camera(bb, { ...cam, aspect: w / h }), w, h, o), scale, canvasOf); return 'software (ps1)'; } };
+}
+
+register({
+  name: 'mesh.turntable',
+  description: 'Spin a model in front of the camera and write the turn as a video (mp4, webm, mov, mkv) or an animated GIF — the standard way to show a 3D asset. The camera orbits `turns` times in `seconds`, so the clip loops seamlessly. style=ps1 gives the first-generation console look, which only really shows in motion: vertices snap to whole pixels and wobble as the model turns, and textures swim because they are not perspective-corrected; pair it with a model from mesh.lowpoly and a small `pixels` value. style=standard is a clean antialiased render. Video is encoded with WebCodecs (hardware when available) and falls back to ffmpeg.wasm; GIF always goes through ffmpeg.wasm (~31 MB download on first use) and is best kept small (≤ 480 px, ≤ 15 fps). Width and height are rounded down to even numbers.',
+  schema: {
+    properties: {
+      input: IN,
+      output: { type: 'string', description: 'VFS path to write; the extension selects mp4 (default), webm, mov, mkv or gif. Default: <input>.turntable.mp4' },
+      width: { type: 'integer', minimum: 64, maximum: 3840, default: 640, description: 'Frame width in pixels' },
+      height: { type: 'integer', minimum: 64, maximum: 2160, default: 480, description: 'Frame height in pixels' },
+      seconds: { type: 'number', exclusiveMinimum: 0, maximum: 120, default: 6, description: 'Length of the clip' },
+      fps: { type: 'number', minimum: 1, maximum: 60, default: 30, description: 'Frames per second (ps1 feels right at 15–30)' },
+      turns: { type: 'number', default: 1, description: 'Full rotations over the clip; negative = the other way; whole numbers loop seamlessly' },
+      azimuth: { type: 'number', default: 35, description: 'Starting angle around the vertical axis, degrees' },
+      elevation: { type: 'number', minimum: -89, maximum: 89, default: 20, description: 'Camera height above the horizon, degrees' },
+      zoom: { type: 'number', exclusiveMinimum: 0, maximum: 50, default: 1, description: '1 = the model fits the frame at every angle' },
+      ...LOOK_ARGS,
+      shading: { type: 'string', enum: ['auto', 'smooth', 'flat'], default: 'auto', description: 'auto = the file\'s normals if present, else faceted' },
+      wireframe: { type: 'boolean', default: false, description: 'Draw triangle edges over the surface' },
+      theme: { type: 'string', enum: Object.keys(THEMES), default: 'retro', description: 'Colour scheme' },
+      color: { type: 'string', description: 'Surface colour as #rrggbb where the model has no colours of its own (default: from the theme)' },
+      background: { type: 'string', description: '#rrggbb (default: from the theme)' },
+      vertexColors: { type: 'boolean', default: true, description: 'Use the model\'s own colours (vertex colours, material colours, textures baked per vertex)' },
+      quality: { type: 'string', enum: ['very-low', 'low', 'medium', 'high', 'very-high'], default: 'high', description: 'Video quality / bitrate' },
+      backend: { type: 'string', enum: ['auto', 'webcodecs', 'ffmpeg'], default: 'auto', description: 'Video encoder; auto = WebCodecs with ffmpeg.wasm as fallback' },
+    },
+    required: ['input'],
+  },
+  examples: ['mesh.turntable input=statue.glb', 'mesh.turntable input=character.lowpoly.glb style=ps1 pixels=180 fps=20 fog=0.3', 'mesh.turntable input=part.stl theme=clay wireframe=true seconds=4 output=part.webm', 'mesh.turntable input=prop.lowpoly.glb style=ps1 width=320 height=240 fps=12 seconds=3 output=prop.gif'],
+  async run(a, ctx) {
+    const W = a.width & ~1, H = a.height & ~1, out = a.output || vfs.out(undefined, a.input, 'turntable', 'mp4'), ext = vfs.extOf(out);
+    if (!['mp4', 'webm', 'mov', 'mkv', 'gif'].includes(ext)) throw new Error(`cannot write ".${ext}" — the output must end in .mp4, .webm, .mov, .mkv or .gif`);
+    if (a.background === 'transparent') throw new Error('video has no transparency: give a background colour as #rrggbb');
+    const frames = Math.max(2, Math.round(a.seconds * a.fps)); if (frames * W * H > 4e9) throw new Error(`${frames} frames of ${W}×${H} is too much for the browser — lower seconds, fps or the size`);
+    const look = await loadLook(a.input, { texture: a.style === 'ps1' }), st = styleOf(a), P = lookPainter(look, a, st, W, H);
+    const cv = canvasOf(W, H), g = cv.getContext('2d'), rect = { x: 0, y: 0, w: W, h: H }, bgc = `rgb(${st.background.map((v) => Math.round(v * 255)).join(',')})`;
+    // standard style: one WebGL renderer for the whole clip (software when there is no GPU)
+    let glr = null, glc = null, backend = 'software';
+    if (a.style !== 'ps1') { try { glc = canvasOf(W, H); glr = new GLRenderer(glc); glr.setGeo(look.geo, st.shading); backend = 'webgl'; } catch { glr?.dispose?.(); glr = null; } }
+    const bb = G.bbox(look.geo);
+    const paint = (f) => {
+      const cam = { azimuth: a.azimuth + 360 * a.turns * f / frames, elevation: a.elevation, zoom: a.zoom, projection: 'perspective' };
+      g.fillStyle = bgc; g.fillRect(0, 0, W, H);
+      if (glr) { glr.draw(camera(bb, { ...cam, aspect: W / H }), st); g.drawImage(glc, 0, 0); } else backend = P.paint(g, rect, cam);
+    };
+    const { encodeCanvas } = await import('./video.js'); let res;
+    try {
+      if (ext === 'gif') {
+        const tmp = vfs.unique(`.mesh-turntable-${Date.now()}`, 'mp4');
+        try { await encodeCanvas(cv, { frames, fps: a.fps, format: 'mp4', quality: 'very-high', backend: a.backend, output: tmp, paint }, ctx); const gif = await M.run('video.toGif', { input: tmp, output: out, fps: Math.min(a.fps, 50), width: W, end: frames / a.fps, dither: a.style === 'ps1' ? 'none' : 'sierra2_4a' }, ctx); res = { output: gif.output, backend: 'ffmpeg (gif)' }; } finally { if (vfs.exists(tmp)) vfs.rm(tmp); }
+      } else res = await encodeCanvas(cv, { frames, fps: a.fps, format: ext, quality: a.quality, backend: a.backend, output: out, paint }, ctx);
+    } finally { glr?.dispose(); }
+    return { output: res.output, frames, fps: a.fps, seconds: r(frames / a.fps, 4), width: W, height: H, style: a.style, renderer: backend, retroFrame: P.frame, textured: P.textured, encoder: res.backend, videoCodec: res.videoCodec, ...summary(look.geo) };
+  },
+});
+
 // ══════════════════════════════════════════════════════════ pictures ══
 register({
   name: 'mesh.render',
-  description: `Render a picture of a model to PNG so you (or a vision model) can look at it. view picks a standard camera (${Object.keys(VIEWS).join(', ')}) or "sheet" for a 2×2 contact sheet with front, right, top and iso views — the quickest way to understand an unknown shape; azimuth / elevation set a custom orbit angle instead. The camera always frames the whole model. wireframe draws the triangle edges, which shows mesh density and the effect of simplify / subdivide. shading=auto uses the file's normals if it has them and facets otherwise. Rendering uses WebGL2 when available and an equivalent built-in software rasteriser otherwise (backend reports which). Materials and textures are not drawn: the model is shown in one colour, or its vertex colours.`,
+  description: `Render a picture of a model to PNG so you (or a vision model) can look at it. view picks a standard camera (${Object.keys(VIEWS).join(', ')}) or "sheet" for a 2×2 contact sheet with front, right, top and iso views — the quickest way to understand an unknown shape; azimuth / elevation set a custom orbit angle instead. The camera always frames the whole model. wireframe draws the triangle edges, which shows mesh density and the effect of simplify / subdivide. shading=auto uses the file's normals if it has them and facets otherwise. Rendering uses WebGL2 when available and an equivalent built-in software rasteriser otherwise (backend reports which). The model is shown in its own colours when it has any (vertex colours, glTF material colours, textures sampled per vertex), otherwise in the theme colour. style=ps1 draws it like a first-generation console instead — low resolution, hard pixels, 15-bit dithered colour, snapped vertices, unfiltered textures (see mesh.lowpoly to make the model match, mesh.turntable to see it move).`,
   schema: {
     properties: {
       input: IN,
@@ -844,6 +1090,7 @@ register({
       width: { type: 'integer', minimum: 64, maximum: 4096, default: 1024, description: 'Image width in pixels' },
       height: { type: 'integer', minimum: 64, maximum: 4096, default: 768, description: 'Image height in pixels' },
       view: { type: 'string', enum: [...Object.keys(VIEWS), 'sheet'], default: 'iso', description: 'Camera preset; sheet = four views in one image' },
+      ...LOOK_ARGS,
       azimuth: { type: 'number', description: 'Custom camera: degrees around the vertical axis (0 = from +Z looking at the front, 90 = from +X). Overrides view' },
       elevation: { type: 'number', minimum: -90, maximum: 90, description: 'Custom camera: degrees above the horizon' },
       zoom: { type: 'number', exclusiveMinimum: 0, maximum: 50, default: 1, description: '1 = model fills the frame; 2 = twice as close' },
@@ -859,19 +1106,19 @@ register({
     },
     required: ['input'],
   },
-  examples: ['mesh.render input=part.stl view=sheet', 'mesh.render input=statue.glb azimuth=120 elevation=15 wireframe=true width=1600 height=1200', 'mesh.render input=scan.ply theme=clay background=transparent output=scan.png'],
+  examples: ['mesh.render input=part.stl view=sheet', 'mesh.render input=statue.glb azimuth=120 elevation=15 wireframe=true width=1600 height=1200', 'mesh.render input=scan.ply theme=clay background=transparent output=scan.png', 'mesh.render input=character.lowpoly.glb style=ps1 theme=retro pixels=240 fog=0.3'],
   async run(a, ctx) {
-    const { geo } = await loadGeo(a.input), st = styleOf(a), W = a.width, H = a.height, c = canvasOf(W, H), g = c.getContext('2d');
+    const look = await loadLook(a.input, { texture: a.style === 'ps1' }), geo = look.geo, st = styleOf(a), W = a.width, H = a.height, c = canvasOf(W, H), g = c.getContext('2d'), P = lookPainter(look, a, st, W, H);
     if (st.background) { g.fillStyle = `rgb(${st.background.map((v) => Math.round(v * 255)).join(',')})`; g.fillRect(0, 0, W, H); }
     const custom = a.azimuth !== undefined || a.elevation !== undefined, cam = (v) => ({ azimuth: VIEWS[v][0], elevation: VIEWS[v][1], zoom: a.zoom, projection: a.projection });
     let backend, views;
     if (a.view === 'sheet' && !custom) {
       views = ['front', 'right', 'top', 'iso']; const w2 = W >> 1, h2 = H >> 1;
-      views.forEach((v, i) => { ctx.progress(i / 4, v); const rect = { x: (i % 2) * w2, y: (i >> 1) * h2, w: w2, h: h2 }; backend = renderInto(g, rect, geo, { ...cam(v), projection: v === 'iso' ? a.projection : 'orthographic' }, st, a.backend, canvasOf);
+      views.forEach((v, i) => { ctx.progress(i / 4, v); const rect = { x: (i % 2) * w2, y: (i >> 1) * h2, w: w2, h: h2 }; backend = P.paint(g, rect, { ...cam(v), projection: v === 'iso' ? a.projection : 'orthographic' });
         const lum = st.background ? 0.2126 * st.background[0] + 0.7152 * st.background[1] + 0.0722 * st.background[2] : 0; g.fillStyle = lum > 0.5 ? '#222' : '#ddd'; g.font = `${Math.max(11, Math.round(H / 48))}px ui-monospace, Consolas, monospace`; g.fillText(v, rect.x + 8, rect.y + Math.max(16, Math.round(H / 36))); });
-    } else backend = renderInto(g, { x: 0, y: 0, w: W, h: H }, geo, custom ? { azimuth: a.azimuth ?? 35, elevation: a.elevation ?? 28, zoom: a.zoom, projection: a.projection } : cam(a.view === 'sheet' ? 'iso' : a.view), st, a.backend, canvasOf);
+    } else backend = P.paint(g, { x: 0, y: 0, w: W, h: H }, custom ? { azimuth: a.azimuth ?? 35, elevation: a.elevation ?? 28, zoom: a.zoom, projection: a.projection } : cam(a.view === 'sheet' ? 'iso' : a.view));
     const path = a.output || vfs.out(undefined, a.input, 'render', 'png');
-    return { output: await saveCanvas(c, path), width: W, height: H, view: custom ? { azimuth: a.azimuth ?? 35, elevation: a.elevation ?? 28 } : a.view, views, backend, ...summary(geo), kind: geo.idx ? 'triangle mesh' : 'point cloud' };
+    return { output: await saveCanvas(c, path), width: W, height: H, view: custom ? { azimuth: a.azimuth ?? 35, elevation: a.elevation ?? 28 } : a.view, views, backend, style: a.style, retroFrame: P.frame, textured: P.textured, ...summary(geo), kind: geo.idx ? 'triangle mesh' : 'point cloud' };
   },
 });
 
@@ -919,15 +1166,15 @@ register({
 // Any model/* file in the viewport: orbit with the pointer, zoom with the wheel.
 let live = null, turn = 0;
 M.registerPreviewer(
-  (stat) => /^model\//.test(stat.mime || '') || FORMATS.includes(vfs.extOf(stat.path)),
+  (stat) => /^model\//.test(stat.mime || '') || FORMATS.includes(vfs.extOf(stat.path)) || vfs.extOf(stat.path) === 'ifc',
   async (stat, el) => {
     const mine = ++turn; live?.dispose(); live = null; el.replaceChildren();
     const show = async () => {
       el.replaceChildren();
       try {
-        const { geo } = await loadGeo(stat.path), s = summary(geo);
+        const { geo, tex } = await loadLook(stat.path), s = summary(geo);
         if (mine !== turn) return; // another file was opened while this one was parsing
-        live = viewer(el, geo, { caption: `${s.vertices} vertices · ${geo.idx ? `${s.triangles} triangles` : 'point cloud'} · ${s.bbox.size.map((x) => r(x, 3)).join(' × ')}` });
+        live = viewer(el, geo, { tex, caption: `${s.vertices} vertices · ${geo.idx ? `${s.triangles} triangles` : 'point cloud'} · ${s.bbox.size.map((x) => r(x, 3)).join(' × ')}` });
       } catch (e) { if (mine !== turn) return; const p = document.createElement('p'); p.className = 'void'; p.textContent = `3D preview unavailable: ${e.message}`; el.appendChild(p); }
     };
     // parsing a very large model blocks the page for seconds: let the human ask for it

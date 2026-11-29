@@ -512,7 +512,7 @@ export function docToGeo(doc) {
       if (mode === 4) idx = src ? Uint32Array.from(src) : Uint32Array.from({ length: count - (count % 3) }, (_, i) => i);
       else if (mode === 5 || mode === 6) { src ||= Uint32Array.from({ length: count }, (_, i) => i); const t = []; for (let i = 2; i < src.length; i++) { if (mode === 6) t.push(src[0], src[i - 1], src[i]); else if (i % 2 === 0) t.push(src[i - 2], src[i - 1], src[i]); else t.push(src[i - 1], src[i - 2], src[i]); } idx = Uint32Array.from(t); }
       if (idx) idx = idx.subarray(0, idx.length - (idx.length % 3));
-      const g = { pos, idx };
+      const g = { pos, idx }; if (p.material !== undefined) g.mat = p.material; // which material: for callers that bake colours
       const get = (name, nc) => { const ai = p.attributes[name]; if (ai === undefined) return null; const a = doc.acc[ai], f = floats(a), k = NC[a.type]; if (k === nc) return Float32Array.from(f); const out = new Float32Array(count * nc).fill(1); for (let i = 0; i < count; i++) for (let j = 0; j < Math.min(k, nc); j++) out[i * nc + j] = f[i * k + j]; return out; };
       const nr = get('NORMAL', 3), uv = get('TEXCOORD_0', 2), col = get('COLOR_0', 4);
       if (nr) g.nrm = nr; if (uv) g.uv = uv; if (col) g.col = col;

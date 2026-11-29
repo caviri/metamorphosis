@@ -10,7 +10,8 @@ export const ROOMS = [
   { id: 'pdf',      gr: 'βίβλος',    domains: ['pdf'],                             about: 'PDF: inspect, extract text, render pages, merge, split, rotate, compress, watermark, build from images, typeset Markdown (fonts, themes, code, maths, contents)' },
   { id: 'video',    gr: 'κίνησις',   domains: ['video'],                           about: 'video and containers: probe, convert, compress, trim, frames, contact sheets, GIF, audio extraction (WebCodecs, ffmpeg.wasm fallback)' },
   { id: 'audio',    gr: 'φωνή',      domains: ['audio'],                           about: 'audio: convert, edit, measure, spectrogram and waveform images, pitch, tempo; synthesis (instruments, drums, chords, sequences, sound effects, ambiences, voice), effects, and video of the moving spectrum' },
-  { id: 'mesh',     gr: 'μορφή',     domains: ['mesh'],                            about: '3D: build solids and surfaces, convert OBJ / STL / PLY / glTF / GLB, repair, simplify, measure, render, and compress for the web with Draco, meshopt and quantization' },
+  { id: 'mesh',     gr: 'μορφή',     domains: ['mesh'],                            about: '3D: build solids and surfaces, convert OBJ / STL / PLY / glTF / GLB, repair, simplify, measure, render, and compress for the web with Draco, meshopt and quantization; low-poly / PS1-style assets, renders and turntable videos' },
+  { id: 'bim',      gr: 'δόμος',     domains: ['bim'],                             about: 'building models (IFC): author a building from a short spec or parameters, inspect, query elements and properties, take off quantities, validate, edit, draw floor plans, and convert IFC ⇄ mesh' },
   { id: 'geo',      gr: 'γῆ',        domains: ['geo'],                             about: 'maps: GeoJSON / KML / GPX / TopoJSON / WKT / shapefile conversion, simplify, measure, reproject, render to an image' },
   { id: 'data',     gr: 'ἀριθμός',   domains: ['data'],                            about: 'tables and structured data: CSV / JSON / YAML / TOML / XML / XLSX / Markdown conversion, query, stats, schema, diff, charts' },
   { id: 'bytes',    gr: 'στοιχεῖα',  domains: ['file', 'hash', 'encode', 'archive'], about: 'raw bytes: identify by magic number, entropy, strings, binary diff, hashes, encodings, zip / tar / gzip' },
@@ -26,7 +27,7 @@ export const COMMON = ['fs', 'sys'];
 export const DOMAIN_MODULE = {
   fs: 'fs', sys: 'fs',
   image: 'image', analysis: 'analysis', dither: 'dither', gpu: 'gpu', synth: 'synth', vision: 'vision',
-  pdf: 'pdf', video: 'video', audio: 'audio', geo: 'geo', mesh: 'mesh',
+  pdf: 'pdf', video: 'video', audio: 'audio', geo: 'geo', mesh: 'mesh', bim: 'bim',
   data: 'data', file: 'data', hash: 'data', encode: 'data', archive: 'data',
   doc: 'doc', text: 'doc', claude: 'claude',
   model: 'mind', speech: 'mind', llm: 'mind',

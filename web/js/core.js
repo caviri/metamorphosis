@@ -20,7 +20,7 @@ const MIME = {
   yaml: 'application/yaml', yml: 'application/yaml', toml: 'application/toml',
   js: 'text/javascript', mjs: 'text/javascript', wasm: 'application/wasm',
   geojson: 'application/geo+json', topojson: 'application/json', kml: 'application/vnd.google-earth.kml+xml', gpx: 'application/gpx+xml', wkt: 'text/plain',
-  obj: 'model/obj', stl: 'model/stl', ply: 'model/ply', off: 'model/off', gltf: 'model/gltf+json', glb: 'model/gltf-binary', '3mf': 'model/3mf', drc: 'model/draco', xyz: 'model/xyz',
+  obj: 'model/obj', stl: 'model/stl', ply: 'model/ply', off: 'model/off', gltf: 'model/gltf+json', glb: 'model/gltf-binary', '3mf': 'model/3mf', drc: 'model/draco', xyz: 'model/xyz', ifc: 'model/ifc',
   zip: 'application/zip', gz: 'application/gzip', tar: 'application/x-tar',
   kmz: 'application/vnd.google-earth.kmz', shp: 'application/x-shapefile', dbf: 'application/x-dbf', prj: 'text/plain', polyline: 'text/plain',
   tgz: 'application/gzip', '7z': 'application/x-7z-compressed', rar: 'application/vnd.rar', bz2: 'application/x-bzip2', xz: 'application/x-xz', sqlite: 'application/vnd.sqlite3',

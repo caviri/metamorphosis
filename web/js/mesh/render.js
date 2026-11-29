@@ -1,6 +1,7 @@
 // μεταμόρφωσις :: mesh/render — pictures of a geo. Two back ends with the same camera and the same lighting:
 // WebGL2 (fast, antialiased) and a plain z-buffer rasteriser in JS (works anywhere, also without a GPU).
 import { m4, bbox, computeNormals } from './geom.js';
+import { ps1Render, shrinkTexture } from './retro.js';
 
 export const VIEWS = { iso: [35, 28], front: [0, 0], back: [180, 0], right: [90, 0], left: [-90, 0], top: [0, 89.9], bottom: [0, -89.9] };
 const LIGHT = (() => { const l = [0.35, 0.55, 0.76], n = Math.hypot(...l); return l.map((v) => v / n); })();
@@ -27,6 +28,7 @@ export const THEMES = {
   clay: { color: '#c9c3b8', background: '#f3f1ec', wire: '#3a3a3a', point: '#444444' },
   dark: { color: '#9fb4c8', background: '#101418', wire: '#e8f0f8', point: '#cfe0f0' },
   blueprint: { color: '#6fa8ff', background: '#0b1d3a', wire: '#e6f0ff', point: '#bcd6ff' },
+  retro: { color: '#c9c4b5', background: '#2a2d4e', wire: '#f4e9c1', point: '#e8dfc0' },
 };
 export function styleOf(o = {}) {
   const th = THEMES[o.theme] || THEMES.phosphor;
@@ -183,17 +185,27 @@ export function renderInto(ctx2d, rect, geo, camOpts, st, backend, mk) {
 
 // ─────────────────────────────────────────────────────────── viewer ──
 /** interactive orbit view inside `el`. Returns {dispose}. */
-export function viewer(el, geo, { theme = 'phosphor', caption = '' } = {}) {
+export function viewer(el, geo, { theme = 'phosphor', caption = '', tex = null } = {}) {
   const wrap = document.createElement('div'); wrap.style.cssText = 'position:relative;width:100%;height:100%;min-height:260px;display:flex;flex-direction:column;gap:6px';
   const stage = document.createElement('div'); stage.style.cssText = 'position:relative;flex:1 1 auto;min-height:220px;border:1px solid currentColor;opacity:.98;overflow:hidden;touch-action:none;cursor:grab';
   const canvas = document.createElement('canvas'); canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
-  stage.appendChild(canvas);
+  const pc = document.createElement('canvas'); pc.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:none;image-rendering:pixelated';
+  stage.append(canvas, pc);
   const bar = document.createElement('div'); bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;font:12px ui-monospace,Consolas,monospace';
   const st = styleOf({ theme }), state = { azimuth: 35, elevation: 28, zoom: 1, target: null, projection: 'perspective' }, bb = bbox(geo);
-  let gl = null, backend = 'software', raf = 0, shading = 'auto', dead = false, c2d = null;
+  let gl = null, backend = 'software', raf = 0, shading = 'auto', dead = false, c2d = null, retro = false, spin = false, last = 0, small = null;
+  const rst = styleOf({ theme: 'retro' });
   try { gl = new GLRenderer(canvas); gl.setGeo(geo, shading); backend = 'webgl'; } catch { gl = null; c2d = canvas.getContext('2d'); }
   const draw = () => {
     raf = 0; if (dead) return;
+    if (spin) { const now = performance.now(); state.azimuth += Math.min(100, now - (last || now)) * 0.04; last = now; raf = requestAnimationFrame(draw); }
+    if (retro) { // the old-console look: a ~240-line frame, drawn by the software rasteriser and shown with hard pixels
+      const k = Math.max(2, Math.round(stage.clientHeight / 200)), W = Math.max(2, Math.ceil(stage.clientWidth / k)), H = Math.max(2, Math.ceil(stage.clientHeight / k));
+      if (pc.width !== W || pc.height !== H) { pc.width = W; pc.height = H; }
+      small ||= tex ? shrinkTexture(tex, 128) : null;
+      const img = ps1Render(geo, camera(bb, { ...state, aspect: W / H }), W, H, { color: rst.color, background: rst.background, wire: rst.wire, point: rst.point, wireframe: st.wireframe, lighting: shading === 'flat' || !geo.nrm ? 'flat' : 'gouraud', tex: small, fog: 0.35, pointSize: 1 });
+      pc.getContext('2d').putImageData(new ImageData(img.data, W, H), 0, 0); return;
+    }
     const dpr = Math.min(2, window.devicePixelRatio || 1), w = Math.max(2, Math.round(stage.clientWidth * dpr)), h = Math.max(2, Math.round(stage.clientHeight * dpr));
     if (gl) { if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; } gl.draw(camera(bb, { ...state, aspect: w / h }), { ...st, shading }); return; }
     const k = Math.min(1, Math.sqrt(160000 / (w * h))), W = Math.max(2, Math.round(w * k)), H = Math.max(2, Math.round(h * k)); // keep it interactive
@@ -205,6 +217,8 @@ export function viewer(el, geo, { theme = 'phosphor', caption = '' } = {}) {
   btn('wire', 'show triangle edges', (b) => { st.wireframe = !st.wireframe; b.style.fontWeight = st.wireframe ? 'bold' : ''; });
   btn('shade', 'faceted / smooth shading', () => { shading = shading === 'smooth' ? 'flat' : 'smooth'; if (gl) gl.setGeo(geo, shading); });
   btn('ortho', 'perspective / orthographic', (b) => { state.projection = state.projection === 'perspective' ? 'orthographic' : 'perspective'; b.style.fontWeight = state.projection === 'orthographic' ? 'bold' : ''; });
+  btn('ps1', 'first-generation console look: low resolution, wobbling vertices, 15-bit colour', (b) => { retro = !retro; pc.style.display = retro ? 'block' : 'none'; canvas.style.visibility = retro ? 'hidden' : ''; b.style.fontWeight = retro ? 'bold' : ''; });
+  btn('spin', 'turn the model slowly', (b) => { spin = !spin; last = 0; b.style.fontWeight = spin ? 'bold' : ''; });
   for (const v of ['iso', 'front', 'right', 'top']) btn(v, `${v} view`, () => { [state.azimuth, state.elevation] = VIEWS[v]; state.zoom = 1; state.target = null; });
   const note = document.createElement('span'); note.style.opacity = '.75'; note.textContent = `${caption}${caption ? ' · ' : ''}${backend} · drag = orbit, wheel = zoom, shift-drag = pan`; bar.appendChild(note);
   let drag = null;

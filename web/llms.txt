@@ -1,6 +1,6 @@
 # μεταμόρφωσις
 
-> A static site of in-browser tools for agents: image processing and analysis, PDF, video, audio, 3D meshes, maps, tabular
+> A static site of in-browser tools for agents: image processing and analysis, PDF, video, audio, 3D meshes, IFC building models, maps, tabular
 > data, documents, raw bytes. Everything runs in the page on WebAssembly, with WebGPU when the browser has it and
 > CPU otherwise. No server, no upload: files never leave the browser. The only thing ever fetched from another
 > origin is neural-model weights (from the Hugging Face Hub), and only when a `mind/` tool asks for them.
@@ -31,7 +31,8 @@ Each room exposes one family plus `fs.*` and `sys.*`. Go to the room that has wh
 - [pdf/](pdf/): inspect, extract text, render pages, merge, split, rotate, compress, watermark, build from images — `pdf.fromMarkdown` typesets Markdown properly: embedded Unicode fonts, themes, highlighted code, tables, maths, footnotes, contents page and bookmarks
 - [video/](video/): probe, convert, compress, trim, frames, contact sheets, GIF, audio extraction — `video.scan` finds dead time and black bars, `video.ask` lets the human at the page mark the range, `video.web` cuts, crops and returns a 720p/1080p file ready for the web
 - [audio/](audio/): convert, edit, loudness and spectral stats, spectrogram and waveform images, pitch, tempo, DTMF, Morse — synthesis: `audio.instrument`, `audio.chord`, `audio.drums`, `audio.sequence` (multi-track), `audio.sfx`, `audio.texture`, `audio.voice`, `audio.additive`, `audio.granular`; effects: reverb, delay, modulate, distort, compress; `audio.visualize` renders a sound as a video of its moving spectrum and waveform
-- [mesh/](mesh/): 3D — build solids (primitives, formulas, extrude, revolve, text, heightmaps, booleans), convert OBJ / STL / PLY / OFF / glTF / GLB, validate, repair, measure, simplify, render to PNG, cut sections — `mesh.compress` and `mesh.optimize` shrink a model for the web with Draco, meshopt and quantization; `mesh.lod` writes a level-of-detail chain
+- [mesh/](mesh/): 3D — build solids (primitives, formulas, extrude, revolve, text, heightmaps, booleans), convert OBJ / STL / PLY / OFF / glTF / GLB, validate, repair, measure, simplify, render to PNG, cut sections — `mesh.compress` and `mesh.optimize` shrink a model for the web with Draco, meshopt and quantization; `mesh.lod` writes a level-of-detail chain; `mesh.paint` + `mesh.lowpoly` make faceted, first-generation-console (PS1-style) assets, `mesh.render style=ps1` draws them that way and `mesh.turntable` spins any model into a video or GIF
+- [bim/](bim/): building models (IFC2x3 / IFC4) — `bim.generate` (parametric building), `bim.create` (from a JSON/YAML spec: storeys, walls, doors, windows, slabs, columns, beams, stairs, spaces, roof), `bim.info`, `bim.elements` (query by class, storey, name, property conditions), `bim.quantities` (take-off, CSV), `bim.validate`, `bim.edit`, `bim.plan` (floor plan SVG/PNG), `bim.toMesh`, `bim.fromMesh`; every `mesh.*` tool reads .ifc directly
 - [geo/](geo/): GeoJSON / KML / GPX / TopoJSON / WKT / shapefile conversion, simplify, measure, reproject, render maps
 - [data/](data/): CSV / JSON / YAML / TOML / XML / XLSX / Markdown tables — convert, query, stats, schema, diff, charts
 - [bytes/](bytes/): identify by magic number, entropy, strings, binary diff, hashes, encodings, zip / tar / gzip
